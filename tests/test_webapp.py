@@ -124,6 +124,47 @@ def test_matches_api_uses_current_filters(tmp_path, monkeypatch):
     assert data["match_filters"]["company"] == "alibaba"
 
 
+def test_matches_api_prefers_inline_resume_analysis_over_run_id(tmp_path, monkeypatch):
+    job_dir = tmp_path / "output" / "alibaba" / "产品-1"
+    job_dir.mkdir(parents=True)
+    (job_dir / "parsed.json").write_text(
+        '{"title":"电商产品经理","company":"alibaba","summary":"商家体验"}',
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "uploads" / "old-run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "resume_analysis.json").write_text(
+        '{"analysis":{"candidate_profile":{"name":"旧简历"}}}',
+        encoding="utf-8",
+    )
+    seen = {}
+
+    def fake_match_resume_to_jobs(resume_analysis, jobs, *, model, **kwargs):
+        seen["resume_analysis"] = resume_analysis
+        return {
+            "jd_count": len(list(jobs)),
+            "shortlist_count": 1,
+            "model": model,
+            "local_shortlist": [],
+            "deepseek_match": {"best_matches": []},
+        }
+
+    monkeypatch.setattr("jdclaw.webapp.match_resume_to_jobs", fake_match_resume_to_jobs)
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+
+    response = client.post(
+        "/api/matches",
+        json={
+            "run_id": "old-run",
+            "resume_analysis": {"candidate_profile": {"name": "新简历"}},
+        },
+    )
+
+    assert response.status_code == 200
+    assert seen["resume_analysis"]["candidate_profile"]["name"] == "新简历"
+
+
 def test_resume_upload_requires_pdf(tmp_path):
     app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
     client = app.test_client()

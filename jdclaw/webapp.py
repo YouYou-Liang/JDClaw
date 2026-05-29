@@ -112,7 +112,7 @@ def create_app(
         data: Dict[str, Any] = request.get_json(silent=True) or {}
         run_id = str(data.get("run_id") or "").strip()
         resume_analysis = data.get("resume_analysis")
-        if run_id:
+        if not isinstance(resume_analysis, dict) and run_id:
             analysis_path = Path(app.config["JDCLAW_UPLOAD_DIR"]) / run_id / "resume_analysis.json"
             if not analysis_path.exists():
                 return jsonify({"error": "resume analysis not found"}), 404
@@ -393,7 +393,7 @@ INDEX_HTML = r"""
   </main>
 
   <script>
-    const state = { page: 1, pageSize: 12, runId: null, matchItems: [], matchVisible: 3 };
+    const state = { page: 1, pageSize: 12, runId: null, resumeAnalysis: null, matchItems: [], matchVisible: 3 };
     const $ = (id) => document.getElementById(id);
 
     async function api(path, options) {
@@ -453,11 +453,12 @@ INDEX_HTML = r"""
         form.append('resume', file);
         const analysis = await api('/api/resumes/analyze', { method: 'POST', body: form });
         state.runId = analysis.run_id;
+        state.resumeAnalysis = analysis.analysis && analysis.analysis.analysis ? analysis.analysis.analysis : null;
         setStatus('简历解析完成，正在匹配 JD...');
         const report = await api('/api/matches', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ run_id: state.runId, ...currentFilters() })
+          body: JSON.stringify({ run_id: state.runId, resume_analysis: state.resumeAnalysis, ...currentFilters() })
         });
         setStatus(`匹配完成，共评估 ${report.jd_count} 个 JD${activeFilterText() ? '（当前筛选范围）' : ''}。`);
         state.matchItems = sortMatches(report.deepseek_match.best_matches || []);
@@ -545,6 +546,14 @@ INDEX_HTML = r"""
     $('next').addEventListener('click', () => { state.page += 1; loadJobs(); });
     $('pageSize').addEventListener('change', () => { state.page = 1; loadJobs(); });
     $('query').addEventListener('keydown', event => { if (event.key === 'Enter') { state.page = 1; loadJobs(); }});
+    $('resume').addEventListener('change', () => {
+      state.runId = null;
+      state.resumeAnalysis = null;
+      state.matchItems = [];
+      state.matchVisible = 3;
+      $('matches').innerHTML = '';
+      setStatus($('resume').files[0] ? `已选择：${$('resume').files[0].name}` : '');
+    });
     $('analyze').addEventListener('click', analyzeAndMatch);
 
     loadMeta().then(loadJobs).catch(error => {
