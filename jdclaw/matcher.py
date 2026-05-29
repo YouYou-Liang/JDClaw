@@ -31,6 +31,8 @@ class JobRecord:
     path: str
     title: str
     company: str
+    company_key: str
+    company_label: str
     category: str
     summary: str
     responsibilities: List[str]
@@ -47,6 +49,8 @@ class JobRecord:
             "path": self.path,
             "title": self.title,
             "company": self.company,
+            "company_key": self.company_key,
+            "company_label": self.company_label,
             "category": self.category,
             "summary": self.summary,
             "responsibilities": self.responsibilities,
@@ -80,7 +84,7 @@ def filter_jobs(
     query = query.strip().lower()
     results = []
     for job in jobs:
-        if company and job.company != company:
+        if company and job.company_key != company:
             continue
         if category and job.category != category:
             continue
@@ -188,6 +192,7 @@ def match_resume_to_jobs(
 def _job_from_parsed(path: Path, data: Dict[str, Any]) -> JobRecord:
     title = str(data.get("title") or path.parent.name)
     company = str(data.get("company") or path.parent.parent.name)
+    company_key, company_label = normalize_company(company, path)
     responsibilities = _string_list(data.get("responsibilities"))
     requirements = _string_list(data.get("requirements"))
     skills = _string_list(data.get("skills"))
@@ -196,6 +201,8 @@ def _job_from_parsed(path: Path, data: Dict[str, Any]) -> JobRecord:
         path=str(path),
         title=title,
         company=company,
+        company_key=company_key,
+        company_label=company_label,
         category=categorize_job(data),
         summary=str(data.get("summary") or ""),
         responsibilities=responsibilities,
@@ -206,6 +213,20 @@ def _job_from_parsed(path: Path, data: Dict[str, Any]) -> JobRecord:
         location=str(data.get("location") or ""),
         job_type=str(data.get("job_type") or ""),
     )
+
+
+def normalize_company(company: str, path: Optional[Path] = None) -> tuple:
+    value = (company or "").strip()
+    folder = path.parent.parent.name if path is not None and path.parent.parent else ""
+    lowered = " ".join([value, folder]).lower()
+    if any(term in lowered for term in ["bytedance", "byte dance", "字节", "抖音", "tiktok"]):
+        return "bytedance", "字节跳动"
+    if any(term in lowered for term in ["tencent", "腾讯", "csig"]):
+        return "tencent", "腾讯"
+    if any(term in lowered for term in ["alibaba", "阿里", "aliyun"]):
+        return "alibaba", "阿里巴巴"
+    key = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "-", value.lower()).strip("-") or "unknown"
+    return key, value or "未知公司"
 
 
 def categorize_job(data: Dict[str, Any]) -> str:

@@ -23,6 +23,47 @@ def test_jobs_api_paginates_and_filters(tmp_path):
     data = response.get_json()
     assert data["total"] == 1
     assert data["items"][0]["title"] == "电商产品经理"
+    assert data["items"][0]["company_key"] == "alibaba"
+    assert data["items"][0]["company_label"] == "阿里巴巴"
+
+
+def test_meta_deduplicates_company_options(tmp_path):
+    for company, folder, title in [
+        ("bytedance", "bytedance", "产品经理"),
+        ("ByteDance", "byte", "数据产品"),
+        ("字节跳动", "douyin", "策略运营"),
+    ]:
+        job_dir = tmp_path / "output" / folder / title
+        job_dir.mkdir(parents=True)
+        (job_dir / "parsed.json").write_text(
+            '{"title":"%s","company":"%s","summary":"x"}' % (title, company),
+            encoding="utf-8",
+        )
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+
+    meta = client.get("/api/meta").get_json()
+    jobs = client.get("/api/jobs?company=bytedance").get_json()
+
+    assert meta["companies"] == [{"key": "bytedance", "label": "字节跳动"}]
+    assert jobs["total"] == 3
+
+
+def test_job_detail_page_loads(tmp_path):
+    job_dir = tmp_path / "output" / "tencent" / "产品-1"
+    job_dir.mkdir(parents=True)
+    (job_dir / "parsed.json").write_text(
+        '{"title":"产品策划","company":"Tencent","summary":"用户体验"}',
+        encoding="utf-8",
+    )
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+    job = client.get("/api/jobs").get_json()["items"][0]
+
+    response = client.get(f"/jobs/{job['id']}")
+
+    assert response.status_code == 200
+    assert "返回 JD 列表" in response.get_data(as_text=True)
 
 
 def test_resume_upload_requires_pdf(tmp_path):

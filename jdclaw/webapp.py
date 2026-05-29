@@ -30,14 +30,21 @@ def create_app(
     def index():
         return render_template_string(INDEX_HTML)
 
+    @app.get("/jobs/<job_id>")
+    def job_page(job_id: str):
+        return render_template_string(DETAIL_HTML, job_id=job_id)
+
     @app.get("/api/meta")
     def meta():
         jobs = load_jobs(app.config["JDCLAW_OUTPUT_DIR"])
-        companies = sorted({job.company for job in jobs if job.company})
+        companies = sorted(
+            {job.company_key: job.company_label for job in jobs if job.company_key}.items(),
+            key=lambda item: item[1],
+        )
         return jsonify(
             {
                 "total_jobs": len(jobs),
-                "companies": companies,
+                "companies": [{"key": key, "label": label} for key, label in companies],
                 "categories": CATEGORIES,
                 "model": app.config["JDCLAW_MODEL"],
             }
@@ -239,13 +246,15 @@ INDEX_HTML = r"""
       gap: 10px;
     }
     .job {
+      display: block;
+      color: inherit;
+      text-decoration: none;
       border: 1px solid var(--line);
       border-radius: 8px;
       padding: 12px;
       background: #fff;
-      cursor: pointer;
     }
-    .job:hover, .job.active { border-color: var(--accent); }
+    .job:hover { border-color: var(--accent); }
     .job-title {
       display: flex;
       align-items: flex-start;
@@ -273,9 +282,9 @@ INDEX_HTML = r"""
       margin-top: 12px;
     }
     .pager span { text-align: center; color: var(--muted); }
-    .detail h2, .match h2 { margin: 0 0 8px; font-size: 18px; }
-    .detail h3, .match h3 { margin: 16px 0 6px; font-size: 14px; }
-    .detail ul, .match ul { padding-left: 18px; margin: 6px 0; }
+    .match h2 { margin: 0 0 8px; font-size: 18px; }
+    .match h3 { margin: 16px 0 6px; font-size: 14px; }
+    .match ul { padding-left: 18px; margin: 6px 0; }
     .upload-box {
       border: 1px dashed var(--line);
       border-radius: 8px;
@@ -329,7 +338,7 @@ INDEX_HTML = r"""
     <section>
       <div class="toolbar">
         <strong id="count">岗位列表</strong>
-        <span class="meta" id="hint">点击岗位查看详情</span>
+        <span class="meta" id="hint">点击岗位进入详情页</span>
       </div>
       <div id="jobs" class="list"></div>
       <div class="pager">
@@ -347,16 +356,12 @@ INDEX_HTML = r"""
         <button id="analyze">解析并匹配</button>
         <div id="resumeStatus" class="status"></div>
       </div>
-      <div class="detail" id="detail">
-        <h2>岗位详情</h2>
-        <p class="meta">还没有选择岗位。</p>
-      </div>
       <div id="matches"></div>
     </section>
   </main>
 
   <script>
-    const state = { page: 1, pageSize: 12, selectedId: null, runId: null };
+    const state = { page: 1, pageSize: 12, runId: null };
     const $ = (id) => document.getElementById(id);
 
     async function api(path, options) {
@@ -369,7 +374,7 @@ INDEX_HTML = r"""
     async function loadMeta() {
       const data = await api('/api/meta');
       $('meta').textContent = `${data.total_jobs} 个 JD · ${data.model}`;
-      $('company').innerHTML = '<option value="">全部公司</option>' + data.companies.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+      $('company').innerHTML = '<option value="">全部公司</option>' + data.companies.map(v => `<option value="${escapeHtml(v.key)}">${escapeHtml(v.label)}</option>`).join('');
       $('category').innerHTML = '<option value="">全部类别</option>' + data.categories.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
     }
 
@@ -388,29 +393,16 @@ INDEX_HTML = r"""
       $('prev').disabled = data.page <= 1;
       $('next').disabled = data.page >= data.total_pages;
       $('jobs').innerHTML = data.items.map(renderJob).join('') || '<p class="meta">没有匹配的岗位。</p>';
-      document.querySelectorAll('.job').forEach(node => node.addEventListener('click', () => selectJob(node.dataset.id)));
     }
 
     function renderJob(job) {
       const skills = (job.skills || []).slice(0, 5).map(skill => `<span class="tag">${escapeHtml(skill)}</span>`).join('');
-      return `<article class="job ${job.id === state.selectedId ? 'active' : ''}" data-id="${escapeHtml(job.id)}">
+      return `<a class="job" href="/jobs/${encodeURIComponent(job.id)}">
         <div class="job-title"><span>${escapeHtml(job.title)}</span><span class="tag">${escapeHtml(job.category)}</span></div>
-        <div class="meta">${escapeHtml(job.company || '未知公司')} · ${escapeHtml(job.experience || '经验不限')} · ${escapeHtml(job.education || '学历不限')}</div>
+        <div class="meta">${escapeHtml(job.company_label || job.company || '未知公司')} · ${escapeHtml(job.experience || '经验不限')} · ${escapeHtml(job.education || '学历不限')}</div>
         <div class="summary">${escapeHtml(job.summary || '').slice(0, 180)}</div>
         <div class="tags">${skills}</div>
-      </article>`;
-    }
-
-    async function selectJob(id) {
-      state.selectedId = id;
-      const job = await api('/api/jobs/' + encodeURIComponent(id));
-      document.querySelectorAll('.job').forEach(node => node.classList.toggle('active', node.dataset.id === id));
-      $('detail').innerHTML = `<h2>${escapeHtml(job.title)}</h2>
-        <div class="meta">${escapeHtml(job.company)} · ${escapeHtml(job.category)} · ${escapeHtml(job.path)}</div>
-        <h3>摘要</h3><p>${escapeHtml(job.summary || '无')}</p>
-        <h3>职责</h3>${renderList(job.responsibilities)}
-        <h3>要求</h3>${renderList(job.requirements)}
-        <h3>技能</h3><div class="tags">${(job.skills || []).map(v => `<span class="tag">${escapeHtml(v)}</span>`).join('')}</div>`;
+      </a>`;
     }
 
     async function analyzeAndMatch() {
@@ -484,6 +476,115 @@ INDEX_HTML = r"""
     loadMeta().then(loadJobs).catch(error => {
       $('meta').textContent = error.message;
     });
+  </script>
+</body>
+</html>
+"""
+
+
+DETAIL_HTML = r"""
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JD Detail</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --text: #1d2433;
+      --muted: #667085;
+      --line: #d9dee7;
+      --accent: #176f6b;
+      --tag: #edf3f2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    header {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel);
+      position: sticky;
+      top: 0;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    main {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+    article {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 24px;
+    }
+    h1 { margin: 0; font-size: 24px; letter-spacing: 0; }
+    h2 { margin: 22px 0 8px; font-size: 16px; }
+    .meta { color: var(--muted); margin-top: 8px; }
+    ul { padding-left: 20px; }
+    li { margin: 6px 0; }
+    .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .tag {
+      background: var(--tag);
+      color: #28524f;
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 12px;
+    }
+    .error { color: #b42318; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="/">← 返回 JD 列表</a>
+    <span class="meta">JDClaw</span>
+  </header>
+  <main>
+    <article id="detail">
+      <p class="meta">加载中...</p>
+    </article>
+  </main>
+  <script>
+    const jobId = {{ job_id|tojson }};
+    async function loadDetail() {
+      const detail = document.getElementById('detail');
+      try {
+        const response = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+        const job = await response.json();
+        if (!response.ok) throw new Error(job.error || '岗位不存在');
+        detail.innerHTML = `<h1>${escapeHtml(job.title)}</h1>
+          <div class="meta">${escapeHtml(job.company_label || job.company || '未知公司')} · ${escapeHtml(job.category)} · ${escapeHtml(job.location || '地点不限')} · ${escapeHtml(job.path)}</div>
+          <h2>摘要</h2><p>${escapeHtml(job.summary || '无')}</p>
+          <h2>职责</h2>${renderList(job.responsibilities)}
+          <h2>要求</h2>${renderList(job.requirements)}
+          <h2>技能</h2><div class="tags">${(job.skills || []).map(v => `<span class="tag">${escapeHtml(v)}</span>`).join('') || '<span class="meta">无</span>'}</div>
+          <h2>其他</h2>
+          <p>经验：${escapeHtml(job.experience || '不限')}</p>
+          <p>学历：${escapeHtml(job.education || '不限')}</p>
+          <p>类型：${escapeHtml(job.job_type || '未注明')}</p>`;
+      } catch (error) {
+        detail.innerHTML = `<p class="error">${escapeHtml(error.message)}</p>`;
+      }
+    }
+    function renderList(values) {
+      if (!values || !values.length) return '<p class="meta">无</p>';
+      return '<ul>' + values.map(v => `<li>${escapeHtml(v)}</li>`).join('') + '</ul>';
+    }
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    loadDetail();
   </script>
 </body>
 </html>
