@@ -96,3 +96,19 @@ def test_crawl_incremental_saves_only_unseen_jobs(monkeypatch, tmp_path):
         max_pages=5,
     )
     assert second_results == []
+
+
+def test_crawl_incremental_stops_at_limit(monkeypatch, tmp_path):
+    monkeypatch.setitem(crawler.ADAPTERS, "incremental", IncrementalAdapter)
+
+    results = crawler.crawl_incremental(
+        "incremental",
+        str(tmp_path),
+        page_size=20,
+        max_pages=5,
+        limit=1,
+    )
+
+    assert [result.job_id for result in results] == ["existing"]
+    assert (Path(tmp_path) / "incremental" / "existing-existing" / "content.html").exists()
+    assert not (Path(tmp_path) / "incremental" / "new-1-new-1" / "content.html").exists()

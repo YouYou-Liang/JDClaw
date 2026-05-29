@@ -133,17 +133,25 @@ def crawl_incremental(
     state_path: Optional[str] = None,
     page_size: int = 20,
     max_pages: int = 50,
+    limit: Optional[int] = None,
 ) -> List[CrawlResult]:
     if company == "all":
         results: List[CrawlResult] = []
         for name in company_names():
-            results.extend(crawl_incremental(name, output_dir, state_path, page_size, max_pages))
+            remaining = None if limit is None else limit - len(results)
+            if remaining is not None and remaining <= 0:
+                break
+            results.extend(
+                crawl_incremental(name, output_dir, state_path, page_size, max_pages, remaining)
+            )
         return results
     adapter_cls = ADAPTERS.get(company)
     if not adapter_cls:
         raise ValueError(f"Unknown company: {company}. Available: {', '.join(company_names())}")
     if page_size < 1:
         raise ValueError("page_size must be >= 1")
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be >= 1")
 
     adapter = adapter_cls(HttpClient())
     store = HtmlStore(output_dir)
@@ -178,6 +186,9 @@ def crawl_incremental(
             results.append(result)
             if result.ok:
                 state.mark_seen(job.company, job.job_id)
+                if limit is not None and len([item for item in results if item.ok]) >= limit:
+                    state.save()
+                    return results
 
         state.save()
     return results
