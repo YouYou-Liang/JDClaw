@@ -50,6 +50,23 @@ class AlibabaAdapter(Adapter):
                 raise RuntimeError(f"Unable to render job detail: {job.url}")
             return rendered
 
+    def list_jobs_page(self, page: int, page_size: int) -> List[Job]:
+        self.http.get_text(self.list_url)
+        csrf = self.http.cookie_value("XSRF-TOKEN")
+        payload = self.http.post_json(
+            self.search_url,
+            {
+                "batchId": self.batch_id,
+                "pageSize": page_size,
+                "pageIndex": page,
+                "channel": "campus_group_official_site",
+                "language": "zh",
+            },
+            params={"_csrf": csrf},
+            headers={"Referer": self.list_url, "X-Requested-With": "XMLHttpRequest"},
+        )
+        return self._jobs_from_payload(payload)
+
     def _jobs_from_payload(self, payload: Any) -> List[Job]:
         jobs = []
         for item in _walk_dicts(payload):
@@ -110,19 +127,3 @@ def _first_dict_with_title(value: Any) -> Any:
         if any(key in item for key in ("name", "title", "positionName")):
             return item
     return None
-    def list_jobs_page(self, page: int, page_size: int) -> List[Job]:
-        self.http.get_text(self.list_url)
-        csrf = self.http.cookie_value("XSRF-TOKEN")
-        payload = self.http.post_json(
-            self.search_url,
-            {
-                "batchId": self.batch_id,
-                "pageSize": page_size,
-                "pageIndex": page,
-                "channel": "campus_group_official_site",
-                "language": "zh",
-            },
-            params={"_csrf": csrf},
-            headers={"Referer": self.list_url, "X-Requested-With": "XMLHttpRequest"},
-        )
-        return self._jobs_from_payload(payload)
