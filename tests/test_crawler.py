@@ -1,0 +1,48 @@
+from pathlib import Path
+
+from jdclaw import crawler
+from jdclaw.adapters.base import Adapter
+from jdclaw.models import Job
+
+
+class MixedDateAdapter(Adapter):
+    company = "mixed"
+
+    pages = {
+        1: [
+            Job("mixed", "old-1", "Old 1", "https://example.com/old-1", {}, "2026-04-30T00:00:00+00:00"),
+            Job("mixed", "new-1", "New 1", "https://example.com/new-1", {}, "2026-05-02T00:00:00+00:00"),
+        ],
+        2: [
+            Job("mixed", "new-2", "New 2", "https://example.com/new-2", {}, "2026-05-03T00:00:00+00:00"),
+        ],
+        3: [
+            Job("mixed", "old-2", "Old 2", "https://example.com/old-2", {}, "2026-04-29T00:00:00+00:00"),
+        ],
+    }
+
+    def list_jobs(self, limit):
+        return self.pages[1][:limit]
+
+    def list_jobs_page(self, page, page_size):
+        return self.pages.get(page, [])[:page_size]
+
+    def fetch_job_html(self, job):
+        return f"<h1>{job.title}</h1>"
+
+
+def test_crawl_new_since_continues_after_mixed_old_and_new_page(monkeypatch, tmp_path):
+    monkeypatch.setitem(crawler.ADAPTERS, "mixed", MixedDateAdapter)
+
+    results = crawler.crawl_new_since(
+        "mixed",
+        "2026-05-01",
+        str(tmp_path),
+        page_size=20,
+        max_pages=5,
+    )
+
+    assert [result.job_id for result in results] == ["new-1", "new-2"]
+    assert (Path(tmp_path) / "mixed" / "new-1-new-1" / "content.html").exists()
+    assert (Path(tmp_path) / "mixed" / "new-2-new-2" / "content.html").exists()
+    assert not (Path(tmp_path) / "mixed" / "old-2-old-2" / "content.html").exists()
