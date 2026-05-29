@@ -24,19 +24,34 @@ python -m jdclaw crawl --company bytedance --limit 10 --output output
 python -m jdclaw crawl --company all --limit 20 --output output
 python -m jdclaw crawl --company all --since 2026-05-15 --output output
 python -m jdclaw crawl --company tencent --incremental --output output
+python -m jdclaw crawl --company tencent --incremental --limit 50 --output output
+python -m jdclaw parse --output output
+python -m jdclaw parse --output output --company alibaba
+python -m jdclaw parse --path output/alibaba/job-title-123456
 ```
 
 Python API:
 
 ```python
-from jdclaw import crawl_company
+from jdclaw import crawl_company, parse_output
 
 results = crawl_company("bytedance", limit=10, output_dir="output")
+parsed_results = parse_output("output")
 ```
 
 Incremental crawls keep their de-duplication state in `output/.jdclaw_state.json`.
 Tencent detail pages are rendered per JD so the crawler can use dates from the JD page when the page exposes them.
 For Tencent daily updates, use `--incremental` instead of `--since`: Tencent does not expose reliable post dates, so the crawler scans the current listing pages and saves only job IDs not already present in `output` or the state file.
+
+## Parse Saved JDs
+
+JDClaw can call DeepSeek to parse saved `content.html` files into structured JSON. Set your API key first:
+
+```bash
+export DEEPSEEK_API_KEY=...
+```
+
+Parsing saves `parsed.json` next to each JD's `content.html`. Existing `parsed.json` files are skipped unless `--overwrite` is provided.
 
 The crawler uses official JSON endpoints when they are available. If an endpoint is blocked or changed, it can fall back to Playwright-rendered pages:
 

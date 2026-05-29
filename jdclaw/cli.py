@@ -3,6 +3,8 @@ import sys
 
 from .adapters import company_names
 from .crawler import crawl_company, crawl_incremental, crawl_new_since
+from .deepseek import DEFAULT_DEEPSEEK_MODEL
+from .parser import parse_job_path, parse_output
 
 
 def main(argv=None) -> int:
@@ -34,6 +36,28 @@ def main(argv=None) -> int:
     crawl_parser.add_argument("--page-size", type=int, default=20, help="page size for paged crawls")
     crawl_parser.add_argument("--max-pages", type=int, default=50, help="max pages for paged crawls")
 
+    parse_parser = subparsers.add_parser("parse", help="parse saved JD HTML with DeepSeek")
+    parse_parser.add_argument("--output", default="output", help="output root directory")
+    parse_parser.add_argument(
+        "--company",
+        choices=company_names(),
+        help="only parse one company directory under output",
+    )
+    parse_parser.add_argument(
+        "--path",
+        help="parse one JD directory or content.html file instead of scanning output",
+    )
+    parse_parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="re-parse even when parsed.json already exists",
+    )
+    parse_parser.add_argument(
+        "--model",
+        default=DEFAULT_DEEPSEEK_MODEL,
+        help=f"DeepSeek model to use, default: {DEFAULT_DEEPSEEK_MODEL}",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "crawl":
         if args.incremental and args.since:
@@ -45,6 +69,7 @@ def main(argv=None) -> int:
                 state_path=args.state,
                 page_size=args.page_size,
                 max_pages=args.max_pages,
+                limit=args.limit,
             )
         elif args.since:
             results = crawl_new_since(
@@ -68,5 +93,28 @@ def main(argv=None) -> int:
                 print(f"ERR {result.company} {result.job_id} {result.error}", file=sys.stderr)
         if not results:
             print("NOOP no new jobs")
+        return 0 if ok_count == len(results) else 1
+    if args.command == "parse":
+        if args.path and args.company:
+            parse_parser.error("--path cannot be used with --company")
+        if args.path:
+            results = [parse_job_path(args.path, overwrite=args.overwrite, model=args.model)]
+        else:
+            results = parse_output(
+                args.output,
+                company=args.company,
+                overwrite=args.overwrite,
+                model=args.model,
+            )
+        ok_count = 0
+        for result in results:
+            if result.ok:
+                ok_count += 1
+                status = "SKIP" if result.skipped else "OK"
+                print(f"{status} parsed {result.output_path}")
+            else:
+                print(f"ERR parsed {result.input_path} {result.error}", file=sys.stderr)
+        if not results:
+            print("NOOP no JD HTML found")
         return 0 if ok_count == len(results) else 1
     return 1
