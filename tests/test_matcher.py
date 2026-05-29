@@ -108,6 +108,27 @@ def test_local_shortlist_penalizes_senior_experience_requirements(tmp_path):
     assert penalties["电商产品经理"] >= 8
 
 
+def test_local_shortlist_does_not_penalize_matching_experience_years(tmp_path):
+    senior_dir = tmp_path / "output" / "a" / "资深-1"
+    senior_dir.mkdir(parents=True)
+    (senior_dir / "parsed.json").write_text(
+        '{"title":"资深算法工程师","company":"a","summary":"推荐 搜索 模型训练","requirements":["5年以上算法经验"],"skills":["Python","PyTorch"]}',
+        encoding="utf-8",
+    )
+    resume = {
+        "candidate_profile": {
+            "target_roles": ["算法工程师"],
+            "experience_summary": "6年以上推荐算法工作经验",
+        },
+        "skills": ["Python", "PyTorch", "推荐"],
+    }
+
+    shortlist = local_shortlist(resume, load_jobs(str(tmp_path / "output")), limit=1)
+
+    assert shortlist[0]["experience_penalty"] == 0
+    assert shortlist[0]["candidate_experience_years"] == 6
+
+
 def test_local_shortlist_supports_algorithm_candidates(tmp_path):
     algorithm_dir = tmp_path / "output" / "a" / "算法-1"
     product_dir = tmp_path / "output" / "a" / "产品-2"
@@ -136,6 +157,8 @@ def test_match_prompt_does_not_assume_product_manager_goal():
 
     assert "不要默认候选人想做产品经理" in prompt
     assert "不是产品经理经历" in prompt
+    assert "判断候选人的工作经验阶段和大致年限" in prompt
+    assert "机械降分" in prompt
     assert "产品经理实习目标" not in prompt
 
 

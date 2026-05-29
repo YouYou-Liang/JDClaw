@@ -125,11 +125,12 @@ def local_shortlist(
     resume_text = _flatten(resume_analysis)
     resume_tokens = Counter(_tokens(resume_text.lower()))
     resume_terms = _adaptive_resume_terms(resume_text)
+    candidate_years = _candidate_experience_years(resume_text)
     shortlist = []
     for job in jobs:
         text = _job_text(job).lower()
         positive = sum(2 for term in resume_terms if term.lower() in text)
-        experience_penalty, experience_fit = _experience_penalty(job)
+        experience_penalty, experience_fit = _experience_penalty(job, candidate_years)
         token_score = 0.0
         for token, count in resume_tokens.items():
             if len(token) >= 2 and token in text:
@@ -139,6 +140,7 @@ def local_shortlist(
         item["local_score"] = round(score, 2)
         item["experience_penalty"] = experience_penalty
         item["experience_fit"] = experience_fit
+        item["candidate_experience_years"] = candidate_years
         shortlist.append(item)
     shortlist.sort(key=lambda item: item["local_score"], reverse=True)
     return shortlist[:limit]
@@ -462,20 +464,24 @@ def _domain_terms() -> List[str]:
     ]
 
 
-def _experience_penalty(job: JobRecord) -> tuple:
+def _experience_penalty(job: JobRecord, candidate_years: int) -> tuple:
     text = _job_text(job)
     lowered = text.lower()
     if job.employment_type == "实习":
-        return 0, "实习岗位，经验门槛适合秋招/实习候选人"
-    if any(term in lowered for term in _senior_terms()):
-        return 10, "包含专家/资深/负责人等高经验要求，秋招候选人匹配度较低"
+        return 0, "实习岗位，经验门槛较低"
+    has_senior_signal = any(term in lowered for term in _senior_terms())
     max_years = _max_required_years(text)
+    required_years = max(max_years, 5 if has_senior_signal else 0)
+    if required_years and candidate_years >= required_years:
+        return 0, f"候选人约 {candidate_years} 年经验，满足 JD 的 {required_years} 年经验门槛"
+    if has_senior_signal and candidate_years < required_years:
+        return 10, f"包含专家/资深/负责人等高经验信号，候选人约 {candidate_years} 年经验，低于预估门槛"
     if max_years >= 5:
-        return 10, f"要求 {max_years} 年及以上经验，明显高于秋招候选人阶段"
+        return 10, f"JD 要求 {max_years} 年及以上经验，候选人约 {candidate_years} 年经验，差距较大"
     if max_years >= 3:
-        return 8, f"要求 {max_years} 年及以上经验，秋招候选人匹配度较低"
-    if max_years >= 2:
-        return 4, f"要求 {max_years} 年经验，对秋招候选人有一定门槛"
+        return 8, f"JD 要求 {max_years} 年及以上经验，候选人约 {candidate_years} 年经验，经验匹配度较低"
+    if max_years >= 2 and candidate_years < max_years:
+        return 4, f"JD 要求 {max_years} 年经验，候选人约 {candidate_years} 年经验，有一定门槛"
     return 0, "未发现明显高年限经验门槛"
 
 
@@ -511,6 +517,16 @@ def _max_required_years(text: str) -> int:
     return max(years) if years else 0
 
 
+def _candidate_experience_years(resume_text: str) -> int:
+    years = _max_required_years(resume_text)
+    if years:
+        return years
+    lowered = resume_text.lower()
+    if any(term in lowered for term in ["在校", "应届", "秋招", "实习", "学生", "本科", "硕士", "博士"]):
+        return 0
+    return 0
+
+
 def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any]]) -> str:
     schema = {
         "best_matches": [
@@ -540,10 +556,11 @@ def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any
 6. 必须先根据简历解析结果识别候选人的真实目标方向和能力背景，不要默认候选人想做产品经理；
 7. 如果候选人是算法/研发/数据等技术方向，算法研发岗、工程研发岗、数据岗应按技术能力匹配度正常评分，不得因为“不是产品经理经历”而降分；
 8. 只有当 JD 与候选人的目标方向和核心能力明显不一致时才降分，例如算法候选人匹配纯运营岗、产品候选人匹配纯算法岗；
-9. 经验要求是重要评分项：候选人是正在秋招的学生，如果 JD 标题或要求中包含“专家/资深/高级/负责人/Leader/Senior”等，或要求 3 年及以上工作经验，必须显著降分；
-10. 对专家/资深/负责人岗位，除非 JD 明确接受应届/实习，否则分数通常不应超过 45；
-11. 对 3 年及以上经验岗位，除非 JD 明确接受应届/实习，否则分数通常不应超过 55；
-12. 优先推荐实习、校招、应届、低经验门槛且与候选人目标方向相关的 JD。
+9. 经验要求是重要评分项：必须先根据简历解析结果判断候选人的工作经验阶段和大致年限，再与 JD 的经验要求进行匹配；
+10. 如果候选人经验年限低于 JD 要求，或 JD 包含专家/资深/高级/负责人/Leader/Senior 等高经验信号，必须显著降分，并在 risks 中说明经验差距；
+11. 如果候选人经验年限满足或超过 JD 要求，不要因为 JD 写了 3 年以上、5 年以上或高级/资深而机械降分，应继续看技能、方向和项目证据；
+12. 对经验明显不足的候选人：专家/资深/负责人岗位通常不应超过 45 分，3 年及以上经验岗位通常不应超过 55 分；
+13. 优先推荐与候选人目标方向、核心能力和经验阶段同时匹配的 JD。
 
 输出 schema：
 {json.dumps(schema, ensure_ascii=False, indent=2)}
