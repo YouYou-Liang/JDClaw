@@ -6,6 +6,7 @@ from jdclaw.matcher import (
     local_shortlist,
     match_resume_to_jobs,
     paginate,
+    _match_prompt,
 )
 
 
@@ -105,6 +106,37 @@ def test_local_shortlist_penalizes_senior_experience_requirements(tmp_path):
     penalties = {item["title"]: item["experience_penalty"] for item in shortlist}
     assert penalties["电商产品解决方案专家"] >= 8
     assert penalties["电商产品经理"] >= 8
+
+
+def test_local_shortlist_supports_algorithm_candidates(tmp_path):
+    algorithm_dir = tmp_path / "output" / "a" / "算法-1"
+    product_dir = tmp_path / "output" / "a" / "产品-2"
+    algorithm_dir.mkdir(parents=True)
+    product_dir.mkdir(parents=True)
+    (algorithm_dir / "parsed.json").write_text(
+        '{"title":"推荐算法工程师实习生","company":"a","summary":"机器学习 推荐 模型训练","skills":["Python","PyTorch"]}',
+        encoding="utf-8",
+    )
+    (product_dir / "parsed.json").write_text(
+        '{"title":"产品经理实习生","company":"a","summary":"用户研究 产品设计","skills":["SQL"]}',
+        encoding="utf-8",
+    )
+    resume = {"candidate_profile": {"target_roles": ["算法工程师"]}, "skills": ["机器学习", "Python", "PyTorch"]}
+
+    shortlist = local_shortlist(resume, load_jobs(str(tmp_path / "output")), limit=2)
+
+    assert shortlist[0]["title"] == "推荐算法工程师实习生"
+
+
+def test_match_prompt_does_not_assume_product_manager_goal():
+    prompt = _match_prompt(
+        {"candidate_profile": {"target_roles": ["算法工程师"]}, "skills": ["机器学习"]},
+        [],
+    )
+
+    assert "不要默认候选人想做产品经理" in prompt
+    assert "不是产品经理经历" in prompt
+    assert "产品经理实习目标" not in prompt
 
 
 def test_match_resume_to_jobs_sorts_and_enriches_matches(tmp_path, monkeypatch):

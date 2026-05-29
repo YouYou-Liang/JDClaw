@@ -124,18 +124,17 @@ def local_shortlist(
 ) -> List[Dict[str, Any]]:
     resume_text = _flatten(resume_analysis)
     resume_tokens = Counter(_tokens(resume_text.lower()))
+    resume_terms = _adaptive_resume_terms(resume_text)
     shortlist = []
     for job in jobs:
         text = _job_text(job).lower()
-        positive = sum(3 for term in _strong_terms() if term.lower() in text)
-        positive += sum(1 for term in _resume_terms() if term.lower() in text)
-        negative = sum(2 for term in _negative_terms() if term.lower() in text)
+        positive = sum(2 for term in resume_terms if term.lower() in text)
         experience_penalty, experience_fit = _experience_penalty(job)
         token_score = 0.0
         for token, count in resume_tokens.items():
             if len(token) >= 2 and token in text:
                 token_score += min(count, 3) * 0.2
-        score = positive + token_score - negative - experience_penalty
+        score = positive + token_score - experience_penalty
         item = job.as_dict()
         item["local_score"] = round(score, 2)
         item["experience_penalty"] = experience_penalty
@@ -166,7 +165,7 @@ def match_resume_to_jobs(
         "messages": [
             {
                 "role": "system",
-                "content": "你是资深互联网产品经理招聘官。请只输出合法 json。",
+                "content": "你是资深互联网招聘官，熟悉产品、算法、研发、数据、运营等岗位。请只输出合法 json。",
             },
             {"role": "user", "content": _match_prompt(resume_analysis, shortlist)},
         ],
@@ -394,7 +393,12 @@ def _tokens(value: str) -> List[str]:
     return re.findall(r"[a-z0-9+#.]+|[\u4e00-\u9fff]{2,}", value)
 
 
-def _resume_terms() -> List[str]:
+def _adaptive_resume_terms(resume_text: str) -> List[str]:
+    lowered = resume_text.lower()
+    return [term for term in _domain_terms() if term.lower() in lowered]
+
+
+def _domain_terms() -> List[str]:
     return [
         "产品",
         "产品经理",
@@ -425,39 +429,36 @@ def _resume_terms() -> List[str]:
         "文本分析",
         "内容",
         "服务零售",
-    ]
-
-
-def _strong_terms() -> List[str]:
-    return [
-        "产品经理",
-        "电商",
-        "数据产品",
-        "AI",
-        "增长",
-        "用户研究",
-        "商业化",
-        "策略运营",
-        "解决方案",
-        "行业运营",
-    ]
-
-
-def _negative_terms() -> List[str]:
-    return [
-        "C++",
-        "Java",
-        "Go",
-        "客户端",
-        "后台开发",
-        "前端",
-        "测试开发",
-        "硬件",
+        "算法",
         "算法工程师",
+        "机器学习",
+        "深度学习",
+        "推荐",
+        "搜索",
+        "自然语言处理",
+        "nlp",
+        "计算机视觉",
+        "cv",
+        "多模态",
+        "大模型",
+        "llm",
+        "强化学习",
+        "模型训练",
+        "模型推理",
+        "python",
+        "pytorch",
+        "tensorflow",
+        "研发",
+        "后端",
+        "前端",
+        "客户端",
+        "java",
+        "go",
+        "c++",
+        "测试",
         "安全",
+        "硬件",
         "嵌入式",
-        "3D",
-        "编解码",
     ]
 
 
@@ -536,11 +537,13 @@ def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any
 3. 用 0-100 分评分；
 4. 排名前 10；
 5. 解释要具体引用简历能力和 JD 要求的对应关系；
-6. 对明显偏技术研发、算法工程、纯运营且不适合产品经理实习目标的岗位要降分；
-7. 经验要求是重要评分项：候选人是正在秋招的学生，如果 JD 标题或要求中包含“专家/资深/高级/负责人/Leader/Senior”等，或要求 3 年及以上工作经验，必须显著降分；
-8. 对专家/资深/负责人岗位，除非 JD 明确接受应届/实习，否则分数通常不应超过 45；
-9. 对 3 年及以上经验岗位，除非 JD 明确接受应届/实习，否则分数通常不应超过 55；
-10. 优先推荐实习、校招、应届、低经验门槛且与产品经理目标相关的 JD。
+6. 必须先根据简历解析结果识别候选人的真实目标方向和能力背景，不要默认候选人想做产品经理；
+7. 如果候选人是算法/研发/数据等技术方向，算法研发岗、工程研发岗、数据岗应按技术能力匹配度正常评分，不得因为“不是产品经理经历”而降分；
+8. 只有当 JD 与候选人的目标方向和核心能力明显不一致时才降分，例如算法候选人匹配纯运营岗、产品候选人匹配纯算法岗；
+9. 经验要求是重要评分项：候选人是正在秋招的学生，如果 JD 标题或要求中包含“专家/资深/高级/负责人/Leader/Senior”等，或要求 3 年及以上工作经验，必须显著降分；
+10. 对专家/资深/负责人岗位，除非 JD 明确接受应届/实习，否则分数通常不应超过 45；
+11. 对 3 年及以上经验岗位，除非 JD 明确接受应届/实习，否则分数通常不应超过 55；
+12. 优先推荐实习、校招、应届、低经验门槛且与候选人目标方向相关的 JD。
 
 输出 schema：
 {json.dumps(schema, ensure_ascii=False, indent=2)}

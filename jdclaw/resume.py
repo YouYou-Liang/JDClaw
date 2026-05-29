@@ -41,7 +41,7 @@ def analyze_resume_text(
         "messages": [
             {
                 "role": "system",
-                "content": "你是资深互联网产品经理招聘官和简历顾问。请只输出合法 json。",
+                "content": "你是资深互联网招聘官和简历顾问，熟悉产品、算法、研发、数据、运营等岗位。请只输出合法 json。",
             },
             {"role": "user", "content": _resume_prompt(text)},
         ],
@@ -98,12 +98,12 @@ def _resume_prompt(text: str) -> str:
             "experience_summary": "",
         },
         "core_strengths": [],
-        "product_management_competencies": {
-            "user_research": "",
+        "role_competencies": {
+            "technical_skills": "",
+            "domain_knowledge": "",
             "data_analysis": "",
-            "product_design": "",
-            "cross_functional_collaboration": "",
-            "business_sense": "",
+            "product_or_business_sense": "",
+            "collaboration": "",
         },
         "experience_breakdown": [],
         "project_highlights": [],
@@ -119,9 +119,9 @@ def _resume_prompt(text: str) -> str:
 {json.dumps(schema, ensure_ascii=False, indent=2)}
 
 分析重点：
-1. 候选人适合的产品经理/互联网实习方向；
+1. 候选人真实适合的互联网岗位方向，不要默认其目标是产品经理；
 2. 简历中最强的经历与证据；
-3. 产品能力、数据能力、业务理解、协作能力；
+3. 与目标方向相关的核心能力，例如算法/研发/数据/产品/运营能力、业务理解、协作能力；
 4. 简历风险、表达问题、优化建议；
 5. 可用于面试的 STAR 话术要点。
 
