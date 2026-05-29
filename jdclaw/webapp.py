@@ -313,6 +313,7 @@ INDEX_HTML = r"""
     .match h3 a { color: var(--text); text-decoration: none; }
     .match h3 a:hover { color: var(--accent); }
     .match ul { padding-left: 18px; margin: 6px 0; }
+    .match-note { color: var(--muted); font-size: 12px; margin: -2px 0 10px; }
     .upload-box {
       border: 1px dashed var(--line);
       border-radius: 8px;
@@ -381,6 +382,7 @@ INDEX_HTML = r"""
     <section class="match">
       <div class="upload-box">
         <h2>简历匹配</h2>
+        <p class="match-note">如果已选择公司、类别、岗位性质或关键词，系统会只对筛选后的所有 JD 进行匹配，让推荐更贴近你的兴趣。</p>
         <input id="resume" type="file" accept="application/pdf">
         <div style="height: 8px"></div>
         <button id="analyze">解析并匹配</button>

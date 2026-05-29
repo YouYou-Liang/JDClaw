@@ -68,6 +68,16 @@ def test_job_detail_page_loads(tmp_path):
     assert "返回 JD 列表" in response.get_data(as_text=True)
 
 
+def test_index_mentions_filtered_resume_matching(tmp_path):
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "筛选后的所有 JD" in response.get_data(as_text=True)
+
+
 def test_matches_api_uses_current_filters(tmp_path, monkeypatch):
     product_dir = tmp_path / "output" / "alibaba" / "产品-1"
     backend_dir = tmp_path / "output" / "tencent" / "后端-2"
