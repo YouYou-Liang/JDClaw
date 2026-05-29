@@ -16,19 +16,7 @@ class TencentAdapter(Adapter):
 
     def list_jobs(self, limit: int) -> List[Job]:
         try:
-            payload = self.http.post_json(
-                self.search_url,
-                {
-                    "pageIndex": 1,
-                    "pageSize": limit,
-                    "positionType": "",
-                    "recruitType": 1,
-                    "keyWord": "",
-                },
-                params={"timestamp": int(time.time() * 1000)},
-                headers={"Referer": self.list_url},
-            )
-            jobs = self._jobs_from_payload(payload)
+            jobs = self.list_jobs_page(1, limit)
             if jobs:
                 return jobs[:limit]
         except HttpError:
@@ -92,3 +80,22 @@ def _walk_dicts(value: Any) -> Iterable[dict]:
     elif isinstance(value, list):
         for item in value:
             yield from _walk_dicts(item)
+    def list_jobs_page(self, page: int, page_size: int) -> List[Job]:
+        payload = self.http.post_json(
+            self.search_url,
+            {
+                "projectIdList": [],
+                "projectMappingIdList": [2, 104, 1, 14, 20, 5],
+                "keyword": "",
+                "bgList": [],
+                "workCountryType": 0,
+                "workCityList": [],
+                "recruitCityList": [],
+                "positionFidList": [],
+                "pageIndex": page,
+                "pageSize": page_size,
+            },
+            params={"timestamp": int(time.time() * 1000)},
+            headers={"Referer": self.list_url},
+        )
+        return self._jobs_from_payload(payload)

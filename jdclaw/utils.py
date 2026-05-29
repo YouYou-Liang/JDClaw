@@ -1,4 +1,5 @@
 import re
+from datetime import date, datetime, time, timezone
 from html import escape
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Optional
@@ -60,3 +61,32 @@ def normalize_html_fragment(value: str) -> str:
 def write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+
+
+def parse_since_date(value: str) -> datetime:
+    parsed = date.fromisoformat(value)
+    return datetime.combine(parsed, time.min, tzinfo=timezone.utc)
+
+
+def timestamp_to_iso(value: Any) -> Optional[str]:
+    if value is None or value == "":
+        return None
+    try:
+        timestamp = float(value)
+    except (TypeError, ValueError):
+        return None
+    if timestamp > 10_000_000_000:
+        timestamp = timestamp / 1000
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+
+
+def iso_to_datetime(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)

@@ -1,6 +1,7 @@
 from jdclaw.models import Job
+from jdclaw.state import CrawlState
 from jdclaw.storage import HtmlStore
-from jdclaw.utils import safe_slug, unique_jobs
+from jdclaw.utils import iso_to_datetime, parse_since_date, safe_slug, timestamp_to_iso, unique_jobs
 
 
 def test_safe_slug_keeps_chinese_and_removes_unsafe_chars():
@@ -21,3 +22,23 @@ def test_store_writes_content_html(tmp_path):
     path = HtmlStore(str(tmp_path)).save(job, "<h1>hello</h1>")
     assert path.name == "content.html"
     assert path.read_text(encoding="utf-8") == "<h1>hello</h1>"
+
+
+def test_timestamp_to_iso_handles_milliseconds():
+    assert timestamp_to_iso(1777545240272).startswith("2026-")
+    assert iso_to_datetime(timestamp_to_iso(1777545240272)) is not None
+
+
+def test_parse_since_date_starts_at_utc_midnight():
+    parsed = parse_since_date("2026-05-01")
+    assert parsed.isoformat() == "2026-05-01T00:00:00+00:00"
+
+
+def test_crawl_state_persists_seen_jobs(tmp_path):
+    path = tmp_path / "state.json"
+    state = CrawlState(str(path))
+    state.mark_seen("bytedance", "123")
+    state.save()
+    loaded = CrawlState(str(path))
+    assert loaded.has_seen("bytedance", "123")
+    assert not loaded.has_seen("bytedance", "456")

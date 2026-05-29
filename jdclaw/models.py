@@ -10,6 +10,7 @@ class Job:
     title: str
     url: str
     raw: Dict[str, Any]
+    posted_at: Optional[str] = None
 
 
 @dataclass(frozen=True)

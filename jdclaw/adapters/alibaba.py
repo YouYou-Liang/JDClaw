@@ -3,7 +3,7 @@ from typing import Any, Iterable, List
 from ..browser import extract_body_with_playwright, extract_links_with_playwright
 from ..http import HttpError
 from ..models import Job
-from ..utils import first_present, html_document
+from ..utils import first_present, html_document, timestamp_to_iso
 from .base import Adapter
 
 
@@ -16,21 +16,7 @@ class AlibabaAdapter(Adapter):
 
     def list_jobs(self, limit: int) -> List[Job]:
         try:
-            self.http.get_text(self.list_url)
-            csrf = self.http.cookie_value("XSRF-TOKEN")
-            payload = self.http.post_json(
-                self.search_url,
-                {
-                    "batchId": self.batch_id,
-                    "pageSize": limit,
-                    "pageIndex": 1,
-                    "channel": "campus_group_official_site",
-                    "language": "zh",
-                },
-                params={"_csrf": csrf},
-                headers={"Referer": self.list_url, "X-Requested-With": "XMLHttpRequest"},
-            )
-            jobs = self._jobs_from_payload(payload)
+            jobs = self.list_jobs_page(1, limit)
             if jobs:
                 return jobs[:limit]
         except HttpError:
@@ -72,7 +58,16 @@ class AlibabaAdapter(Adapter):
             if not job_id or not title:
                 continue
             url = f"https://campus-talent.alibaba.com/campus/position/{job_id}?batchId={self.batch_id}"
-            jobs.append(Job(self.company, job_id, title, url, item))
+            jobs.append(
+                Job(
+                    self.company,
+                    job_id,
+                    title,
+                    url,
+                    item,
+                    posted_at=timestamp_to_iso(item.get("publishTime") or item.get("modifyTime")),
+                )
+            )
         return jobs
 
     def _job_from_url(self, url: str) -> Job:
@@ -115,3 +110,19 @@ def _first_dict_with_title(value: Any) -> Any:
         if any(key in item for key in ("name", "title", "positionName")):
             return item
     return None
+    def list_jobs_page(self, page: int, page_size: int) -> List[Job]:
+        self.http.get_text(self.list_url)
+        csrf = self.http.cookie_value("XSRF-TOKEN")
+        payload = self.http.post_json(
+            self.search_url,
+            {
+                "batchId": self.batch_id,
+                "pageSize": page_size,
+                "pageIndex": page,
+                "channel": "campus_group_official_site",
+                "language": "zh",
+            },
+            params={"_csrf": csrf},
+            headers={"Referer": self.list_url, "X-Requested-With": "XMLHttpRequest"},
+        )
+        return self._jobs_from_payload(payload)

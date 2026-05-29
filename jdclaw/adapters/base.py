@@ -18,3 +18,8 @@ class Adapter(ABC):
     @abstractmethod
     def fetch_job_html(self, job: Job) -> str:
         raise NotImplementedError
+
+    def list_jobs_page(self, page: int, page_size: int) -> List[Job]:
+        if page != 1:
+            return []
+        return self.list_jobs(page_size)

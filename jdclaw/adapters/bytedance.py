@@ -3,7 +3,7 @@ from typing import Any, Dict, List
 from ..browser import extract_body_with_playwright, extract_links_with_playwright
 from ..http import HttpError
 from ..models import Job
-from ..utils import first_present, html_document
+from ..utils import first_present, html_document, timestamp_to_iso
 from .base import Adapter
 
 
@@ -14,7 +14,7 @@ class BytedanceAdapter(Adapter):
 
     def list_jobs(self, limit: int) -> List[Job]:
         try:
-            jobs = self._list_jobs_from_api(limit)
+            jobs = self.list_jobs_page(1, limit)
             if jobs:
                 return jobs[:limit]
         except HttpError:
@@ -41,11 +41,11 @@ class BytedanceAdapter(Adapter):
             raise RuntimeError(f"Unable to render job detail: {job.url}")
         return rendered
 
-    def _list_jobs_from_api(self, limit: int) -> List[Job]:
+    def _list_jobs_from_api(self, limit: int, offset: int) -> List[Job]:
         request_payload = {
             "keyword": "",
             "limit": limit,
-            "offset": 0,
+            "offset": offset,
             "job_category_id_list": [],
             "tag_id_list": [],
             "location_code_list": [],
@@ -63,7 +63,7 @@ class BytedanceAdapter(Adapter):
             params={
                 "keyword": "",
                 "limit": limit,
-                "offset": 0,
+                "offset": offset,
                 "job_category_id_list": "",
                 "tag_id_list": "",
                 "location_code_list": "",
@@ -85,7 +85,16 @@ class BytedanceAdapter(Adapter):
             if not job_id or not title:
                 continue
             url = f"https://jobs.bytedance.com/campus/position/{job_id}/detail"
-            jobs.append(Job(self.company, job_id, title, url, item))
+            jobs.append(
+                Job(
+                    self.company,
+                    job_id,
+                    title,
+                    url,
+                    item,
+                    posted_at=timestamp_to_iso(item.get("publish_time")),
+                )
+            )
         return jobs
 
     def _job_from_url(self, url: str) -> Job:
@@ -99,3 +108,5 @@ class BytedanceAdapter(Adapter):
             first_present(raw, ["recruit_type", "type"]),
         ]
         return "\n".join(field for field in fields if field)
+    def list_jobs_page(self, page: int, page_size: int) -> List[Job]:
+        return self._list_jobs_from_api(page_size, (page - 1) * page_size)
