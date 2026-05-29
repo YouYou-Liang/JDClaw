@@ -28,6 +28,7 @@ python -m jdclaw crawl --company tencent --incremental --limit 50 --output outpu
 python -m jdclaw parse --output output
 python -m jdclaw parse --output output --company alibaba
 python -m jdclaw parse --path output/alibaba/job-title-123456
+python -m jdclaw web --output output
 ```
 
 Python API:
@@ -52,6 +53,17 @@ export DEEPSEEK_API_KEY=...
 ```
 
 Parsing saves `parsed.json` next to each JD's `content.html`. Existing `parsed.json` files are skipped unless `--overwrite` is provided.
+
+## Web UI
+
+Install the web dependencies, then start the local site:
+
+```bash
+python -m pip install -e ".[web]"
+python -m jdclaw web --output output
+```
+
+Open `http://127.0.0.1:5000` to browse parsed JDs, filter by company or category, upload a PDF resume, and get DeepSeek-ranked JD matches. Uploaded resumes and match reports are stored in `resume_uploads/`, which is ignored by Git.
 
 The crawler uses official JSON endpoints when they are available. If an endpoint is blocked or changed, it can fall back to Playwright-rendered pages:
 

@@ -1,6 +1,7 @@
 .venv/
 .ms-playwright/
 output/
+resume_uploads/
 __pycache__/
 *.py[cod]
 .pytest_cache/

@@ -58,6 +58,22 @@ def main(argv=None) -> int:
         help=f"DeepSeek model to use, default: {DEFAULT_DEEPSEEK_MODEL}",
     )
 
+    web_parser = subparsers.add_parser("web", help="run the local JDClaw web UI")
+    web_parser.add_argument("--output", default="output", help="output root directory")
+    web_parser.add_argument(
+        "--uploads",
+        default="resume_uploads",
+        help="directory for uploaded resumes and match reports",
+    )
+    web_parser.add_argument(
+        "--model",
+        default=DEFAULT_DEEPSEEK_MODEL,
+        help=f"DeepSeek model to use, default: {DEFAULT_DEEPSEEK_MODEL}",
+    )
+    web_parser.add_argument("--host", default="127.0.0.1", help="host to bind")
+    web_parser.add_argument("--port", type=int, default=5000, help="port to bind")
+    web_parser.add_argument("--debug", action="store_true", help="enable Flask debug mode")
+
     args = parser.parse_args(argv)
     if args.command == "crawl":
         if args.incremental and args.since:
@@ -117,4 +133,16 @@ def main(argv=None) -> int:
         if not results:
             print("NOOP no JD HTML found")
         return 0 if ok_count == len(results) else 1
+    if args.command == "web":
+        from .webapp import run_web
+
+        run_web(
+            output_dir=args.output,
+            upload_dir=args.uploads,
+            model=args.model,
+            host=args.host,
+            port=args.port,
+            debug=args.debug,
+        )
+        return 0
     return 1

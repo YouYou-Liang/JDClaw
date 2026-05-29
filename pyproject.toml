@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 browser = ["playwright>=1.40"]
+web = ["flask>=3", "pypdf>=6"]
 
 [project.scripts]
 jdclaw = "jdclaw.cli:main"

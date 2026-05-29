@@ -1,0 +1,403 @@
+import json
+import re
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional
+
+from .deepseek import DEEPSEEK_CHAT_URL, DEFAULT_DEEPSEEK_MODEL, DeepSeekError, _message_content
+from .http import HttpClient, HttpError
+
+
+CATEGORIES = [
+    "产品",
+    "数据/商业分析",
+    "运营/策略",
+    "AI/大模型",
+    "算法",
+    "研发",
+    "设计",
+    "测试",
+    "硬件",
+    "安全",
+    "其他",
+]
+
+
+@dataclass(frozen=True)
+class JobRecord:
+    id: str
+    path: str
+    title: str
+    company: str
+    category: str
+    summary: str
+    responsibilities: List[str]
+    requirements: List[str]
+    skills: List[str]
+    experience: str
+    education: str
+    location: str
+    job_type: str
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "path": self.path,
+            "title": self.title,
+            "company": self.company,
+            "category": self.category,
+            "summary": self.summary,
+            "responsibilities": self.responsibilities,
+            "requirements": self.requirements,
+            "skills": self.skills,
+            "experience": self.experience,
+            "education": self.education,
+            "location": self.location,
+            "job_type": self.job_type,
+        }
+
+
+def load_jobs(output_dir: str = "output") -> List[JobRecord]:
+    jobs = []
+    for path in sorted(Path(output_dir).rglob("parsed.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        jobs.append(_job_from_parsed(path, data))
+    return jobs
+
+
+def filter_jobs(
+    jobs: Iterable[JobRecord],
+    *,
+    company: str = "",
+    category: str = "",
+    query: str = "",
+) -> List[JobRecord]:
+    query = query.strip().lower()
+    results = []
+    for job in jobs:
+        if company and job.company != company:
+            continue
+        if category and job.category != category:
+            continue
+        if query and query not in _job_text(job).lower():
+            continue
+        results.append(job)
+    return results
+
+
+def paginate(items: List[Any], *, page: int, page_size: int) -> Dict[str, Any]:
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+    total = len(items)
+    start = (page - 1) * page_size
+    end = start + page_size
+    return {
+        "items": items[start:end],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": (total + page_size - 1) // page_size if total else 0,
+    }
+
+
+def local_shortlist(
+    resume_analysis: Dict[str, Any],
+    jobs: Iterable[JobRecord],
+    *,
+    limit: int = 25,
+) -> List[Dict[str, Any]]:
+    resume_text = _flatten(resume_analysis)
+    resume_tokens = Counter(_tokens(resume_text.lower()))
+    shortlist = []
+    for job in jobs:
+        text = _job_text(job).lower()
+        positive = sum(3 for term in _strong_terms() if term.lower() in text)
+        positive += sum(1 for term in _resume_terms() if term.lower() in text)
+        negative = sum(2 for term in _negative_terms() if term.lower() in text)
+        token_score = 0.0
+        for token, count in resume_tokens.items():
+            if len(token) >= 2 and token in text:
+                token_score += min(count, 3) * 0.2
+        score = positive + token_score - negative
+        item = job.as_dict()
+        item["local_score"] = round(score, 2)
+        shortlist.append(item)
+    shortlist.sort(key=lambda item: item["local_score"], reverse=True)
+    return shortlist[:limit]
+
+
+def match_resume_to_jobs(
+    resume_analysis: Dict[str, Any],
+    jobs: Iterable[JobRecord],
+    *,
+    model: str = DEFAULT_DEEPSEEK_MODEL,
+    shortlist_limit: int = 25,
+    http_client: Optional[HttpClient] = None,
+) -> Dict[str, Any]:
+    from .deepseek import DeepSeekClient
+
+    all_jobs = list(jobs)
+    shortlist = local_shortlist(resume_analysis, all_jobs, limit=shortlist_limit)
+    client = DeepSeekClient(model=model, http_client=http_client)
+    if not client.api_key:
+        raise DeepSeekError("DEEPSEEK_API_KEY is not set")
+
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": "你是资深互联网产品经理招聘官。请只输出合法 json。",
+            },
+            {"role": "user", "content": _match_prompt(resume_analysis, shortlist)},
+        ],
+        "response_format": {"type": "json_object"},
+        "stream": False,
+        "max_tokens": 8192,
+    }
+    try:
+        response = (http_client or client.http_client).post_json(
+            DEEPSEEK_CHAT_URL,
+            payload,
+            headers={"Authorization": f"Bearer {client.api_key}"},
+        )
+    except HttpError as exc:
+        raise DeepSeekError(str(exc)) from exc
+
+    try:
+        deepseek_match = json.loads(_message_content(response))
+    except json.JSONDecodeError as exc:
+        raise DeepSeekError(f"DeepSeek returned invalid match JSON: {exc}") from exc
+    if not isinstance(deepseek_match, dict):
+        raise DeepSeekError("DeepSeek returned match JSON that is not an object")
+    return {
+        "jd_count": len(all_jobs),
+        "shortlist_count": len(shortlist),
+        "model": model,
+        "matched_at": datetime.now(timezone.utc).isoformat(),
+        "local_shortlist": shortlist,
+        "deepseek_match": deepseek_match,
+    }
+
+
+def _job_from_parsed(path: Path, data: Dict[str, Any]) -> JobRecord:
+    title = str(data.get("title") or path.parent.name)
+    company = str(data.get("company") or path.parent.parent.name)
+    responsibilities = _string_list(data.get("responsibilities"))
+    requirements = _string_list(data.get("requirements"))
+    skills = _string_list(data.get("skills"))
+    return JobRecord(
+        id=_path_id(path),
+        path=str(path),
+        title=title,
+        company=company,
+        category=categorize_job(data),
+        summary=str(data.get("summary") or ""),
+        responsibilities=responsibilities,
+        requirements=requirements,
+        skills=skills,
+        experience=str(data.get("experience") or ""),
+        education=str(data.get("education") or ""),
+        location=str(data.get("location") or ""),
+        job_type=str(data.get("job_type") or ""),
+    )
+
+
+def categorize_job(data: Dict[str, Any]) -> str:
+    title = str(data.get("title") or "").lower()
+    text = _flatten(
+        [
+            title,
+            data.get("summary", ""),
+            data.get("responsibilities", []),
+            data.get("requirements", []),
+            data.get("skills", []),
+        ]
+    ).lower()
+    if any(term in title for term in ["安全", "风控", "防护"]):
+        return "安全"
+    if any(term in title for term in ["硬件", "嵌入式", "电气", "结构设计", "机械", "agv"]):
+        return "硬件"
+    if any(term in title for term in ["测试", "质量", "qa"]):
+        return "测试"
+    if any(term in title for term in ["交互设计", "视觉设计", "用户体验设计"]):
+        return "设计"
+    if "数据产品" in title:
+        return "数据/商业分析"
+    if any(term in title for term in ["产品经理", "产品策划", "产品负责人", "解决方案", "产品体验"]):
+        return "产品"
+    if any(term in title for term in ["ai", "大模型", "agent", "智能体", "llm", "豆包", "火山方舟"]):
+        return "AI/大模型"
+    if any(term in title for term in ["数据", "分析", "商业分析", "sql", "bi"]):
+        return "数据/商业分析"
+    if any(term in title for term in ["运营", "策略", "增长", "营销", "商务", "商品"]):
+        return "运营/策略"
+    if any(term in title for term in ["算法", "机器学习", "推荐", "自然语言", "计算机视觉", "多模态", "编解码"]):
+        return "算法"
+    if any(term in title for term in ["开发", "研发", "工程师", "客户端", "后端", "前端"]):
+        return "研发"
+    rules = [
+        ("AI/大模型", ["ai", "大模型", "agent", "智能体", "llm", "豆包", "火山方舟"]),
+        ("设计", ["设计", "交互", "视觉", "用户体验"]),
+        ("算法", ["算法", "机器学习", "推荐", "自然语言", "计算机视觉", "多模态", "编解码"]),
+        ("数据/商业分析", ["数据", "分析", "商业分析", "sql", "bi"]),
+        ("运营/策略", ["运营", "策略", "增长", "营销", "商务", "商品"]),
+        ("研发", ["研发", "开发", "工程师", "客户端", "后端", "前端", "java", "c++", "go"]),
+    ]
+    for category, terms in rules:
+        if any(term in text for term in terms):
+            return category
+    return "其他"
+
+
+def _path_id(path: Path) -> str:
+    return re.sub(r"[^a-zA-Z0-9_-]+", "_", str(path.with_suffix(""))).strip("_")
+
+
+def _string_list(value: Any) -> List[str]:
+    if isinstance(value, list):
+        return [str(item) for item in value if str(item).strip()]
+    if value:
+        return [str(value)]
+    return []
+
+
+def _job_text(job: JobRecord) -> str:
+    return "\n".join(
+        [
+            job.title,
+            job.company,
+            job.category,
+            job.summary,
+            "\n".join(job.responsibilities),
+            "\n".join(job.requirements),
+            "\n".join(job.skills),
+            job.experience,
+            job.education,
+            job.location,
+            job.job_type,
+        ]
+    )
+
+
+def _flatten(value: Any) -> str:
+    if isinstance(value, dict):
+        return "\n".join(_flatten(item) for item in value.values())
+    if isinstance(value, list):
+        return "\n".join(_flatten(item) for item in value)
+    return str(value or "")
+
+
+def _tokens(value: str) -> List[str]:
+    return re.findall(r"[a-z0-9+#.]+|[\u4e00-\u9fff]{2,}", value)
+
+
+def _resume_terms() -> List[str]:
+    return [
+        "产品",
+        "产品经理",
+        "电商",
+        "数据",
+        "数据分析",
+        "SQL",
+        "用户",
+        "用户研究",
+        "B端",
+        "平台",
+        "物流",
+        "履约",
+        "商家",
+        "策略",
+        "运营",
+        "增长",
+        "AI",
+        "机器人",
+        "大模型",
+        "商业",
+        "需求",
+        "调研",
+        "转化",
+        "协同",
+        "项目管理",
+        "统计",
+        "文本分析",
+        "内容",
+        "服务零售",
+    ]
+
+
+def _strong_terms() -> List[str]:
+    return [
+        "产品经理",
+        "电商",
+        "数据产品",
+        "AI",
+        "增长",
+        "用户研究",
+        "商业化",
+        "策略运营",
+        "解决方案",
+        "行业运营",
+    ]
+
+
+def _negative_terms() -> List[str]:
+    return [
+        "C++",
+        "Java",
+        "Go",
+        "客户端",
+        "后台开发",
+        "前端",
+        "测试开发",
+        "硬件",
+        "算法工程师",
+        "安全",
+        "嵌入式",
+        "3D",
+        "编解码",
+    ]
+
+
+def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any]]) -> str:
+    schema = {
+        "best_matches": [
+            {
+                "rank": 1,
+                "score": 92,
+                "company": "",
+                "title": "",
+                "jd_path": "",
+                "match_level": "强匹配/中匹配/弱匹配",
+                "why_match": [],
+                "resume_evidence": [],
+                "risks": [],
+                "application_angle": "",
+            }
+        ],
+        "overall_recommendation": "",
+    }
+    return f"""请基于候选人的 DeepSeek 简历解析结果，和下面 JD 的 DeepSeek 解析结果，找出最匹配的 JD。
+
+要求：
+1. 只从给定 shortlist 中选择；
+2. 输出严格合法 JSON，不要 markdown；
+3. 用 0-100 分评分；
+4. 排名前 10；
+5. 解释要具体引用简历能力和 JD 要求的对应关系；
+6. 对明显偏技术研发、算法工程、纯运营且不适合产品经理实习目标的岗位要降分。
+
+输出 schema：
+{json.dumps(schema, ensure_ascii=False, indent=2)}
+
+候选人简历解析：
+{json.dumps(resume_analysis, ensure_ascii=False)[:18000]}
+
+JD shortlist：
+{json.dumps(shortlist, ensure_ascii=False)[:38000]}
+"""

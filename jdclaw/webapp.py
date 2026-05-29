@@ -1,0 +1,490 @@
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict
+
+from .deepseek import DEFAULT_DEEPSEEK_MODEL
+from .matcher import CATEGORIES, filter_jobs, load_jobs, match_resume_to_jobs, paginate
+from .resume import analyze_resume_file, save_resume_analysis
+from .utils import safe_slug, write_text
+
+
+def create_app(
+    *,
+    output_dir: str = "output",
+    upload_dir: str = "resume_uploads",
+    model: str = DEFAULT_DEEPSEEK_MODEL,
+):
+    try:
+        from flask import Flask, jsonify, render_template_string, request
+        from werkzeug.utils import secure_filename
+    except ImportError as exc:
+        raise RuntimeError("Flask is required for the web UI. Install with: pip install -e '.[web]'") from exc
+
+    app = Flask(__name__)
+    app.config["JDCLAW_OUTPUT_DIR"] = output_dir
+    app.config["JDCLAW_UPLOAD_DIR"] = upload_dir
+    app.config["JDCLAW_MODEL"] = model
+
+    @app.get("/")
+    def index():
+        return render_template_string(INDEX_HTML)
+
+    @app.get("/api/meta")
+    def meta():
+        jobs = load_jobs(app.config["JDCLAW_OUTPUT_DIR"])
+        companies = sorted({job.company for job in jobs if job.company})
+        return jsonify(
+            {
+                "total_jobs": len(jobs),
+                "companies": companies,
+                "categories": CATEGORIES,
+                "model": app.config["JDCLAW_MODEL"],
+            }
+        )
+
+    @app.get("/api/jobs")
+    def jobs():
+        all_jobs = load_jobs(app.config["JDCLAW_OUTPUT_DIR"])
+        filtered = filter_jobs(
+            all_jobs,
+            company=request.args.get("company", ""),
+            category=request.args.get("category", ""),
+            query=request.args.get("q", ""),
+        )
+        page_data = paginate(
+            [job.as_dict() for job in filtered],
+            page=_int_arg("page", 1),
+            page_size=_int_arg("page_size", 12),
+        )
+        return jsonify(page_data)
+
+    @app.get("/api/jobs/<job_id>")
+    def job_detail(job_id: str):
+        for job in load_jobs(app.config["JDCLAW_OUTPUT_DIR"]):
+            if job.id == job_id:
+                return jsonify(job.as_dict())
+        return jsonify({"error": "job not found"}), 404
+
+    @app.post("/api/resumes/analyze")
+    def analyze_resume():
+        upload = request.files.get("resume")
+        if not upload or not upload.filename:
+            return jsonify({"error": "resume file is required"}), 400
+        if not upload.filename.lower().endswith(".pdf"):
+            return jsonify({"error": "only PDF resumes are supported"}), 400
+
+        run_dir = _new_upload_dir(Path(app.config["JDCLAW_UPLOAD_DIR"]), upload.filename)
+        filename = secure_filename(upload.filename) or "resume.pdf"
+        resume_path = run_dir / filename
+        upload.save(resume_path)
+        try:
+            analysis = analyze_resume_file(resume_path, model=app.config["JDCLAW_MODEL"])
+            analysis_path = save_resume_analysis(run_dir, analysis)
+        except Exception as exc:
+            return jsonify({"error": str(exc), "run_id": run_dir.name}), 500
+        return jsonify(
+            {
+                "run_id": run_dir.name,
+                "analysis_path": str(analysis_path),
+                "analysis": analysis,
+            }
+        )
+
+    @app.post("/api/matches")
+    def matches():
+        data: Dict[str, Any] = request.get_json(silent=True) or {}
+        run_id = str(data.get("run_id") or "").strip()
+        resume_analysis = data.get("resume_analysis")
+        if run_id:
+            analysis_path = Path(app.config["JDCLAW_UPLOAD_DIR"]) / run_id / "resume_analysis.json"
+            if not analysis_path.exists():
+                return jsonify({"error": "resume analysis not found"}), 404
+            resume_analysis = json.loads(analysis_path.read_text(encoding="utf-8")).get("analysis")
+        if not isinstance(resume_analysis, dict):
+            return jsonify({"error": "resume_analysis or run_id is required"}), 400
+
+        try:
+            report = match_resume_to_jobs(
+                resume_analysis,
+                load_jobs(app.config["JDCLAW_OUTPUT_DIR"]),
+                model=app.config["JDCLAW_MODEL"],
+            )
+            if run_id:
+                report_path = Path(app.config["JDCLAW_UPLOAD_DIR"]) / run_id / "match_report.json"
+                write_text(report_path, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+                report["report_path"] = str(report_path)
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 500
+        return jsonify(report)
+
+    return app
+
+
+def run_web(
+    *,
+    output_dir: str = "output",
+    upload_dir: str = "resume_uploads",
+    model: str = DEFAULT_DEEPSEEK_MODEL,
+    host: str = "127.0.0.1",
+    port: int = 5000,
+    debug: bool = False,
+) -> None:
+    app = create_app(output_dir=output_dir, upload_dir=upload_dir, model=model)
+    app.run(host=host, port=port, debug=debug)
+
+
+def _int_arg(name: str, default: int) -> int:
+    try:
+        from flask import request
+
+        return int(request.args.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _new_upload_dir(root: Path, filename: str) -> Path:
+    stem = safe_slug(Path(filename).stem, fallback="resume", max_len=40)
+    run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + stem
+    path = root / run_id
+    path.mkdir(parents=True, exist_ok=False)
+    return path
+
+
+INDEX_HTML = r"""
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JDClaw</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --text: #1d2433;
+      --muted: #667085;
+      --line: #d9dee7;
+      --accent: #176f6b;
+      --accent-2: #d64f2a;
+      --tag: #edf3f2;
+      --warn: #8a4b18;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    header {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel);
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    h1 { font-size: 20px; margin: 0; letter-spacing: 0; }
+    main {
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr) 380px;
+      gap: 16px;
+      padding: 16px;
+    }
+    aside, section {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      min-width: 0;
+    }
+    aside { padding: 16px; height: calc(100vh - 96px); position: sticky; top: 80px; }
+    section { padding: 16px; }
+    label { display: block; color: var(--muted); font-size: 12px; margin: 14px 0 6px; }
+    input, select, button {
+      width: 100%;
+      height: 36px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 0 10px;
+      background: #fff;
+      color: var(--text);
+      font: inherit;
+    }
+    button {
+      cursor: pointer;
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    button.secondary {
+      background: #fff;
+      color: var(--accent);
+    }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .list {
+      display: grid;
+      gap: 10px;
+    }
+    .job {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px;
+      background: #fff;
+      cursor: pointer;
+    }
+    .job:hover, .job.active { border-color: var(--accent); }
+    .job-title {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      font-weight: 700;
+    }
+    .meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .summary { margin-top: 8px; color: #344054; }
+    .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .tag {
+      background: var(--tag);
+      color: #28524f;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 12px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .pager {
+      display: grid;
+      grid-template-columns: 88px 1fr 88px;
+      gap: 8px;
+      align-items: center;
+      margin-top: 12px;
+    }
+    .pager span { text-align: center; color: var(--muted); }
+    .detail h2, .match h2 { margin: 0 0 8px; font-size: 18px; }
+    .detail h3, .match h3 { margin: 16px 0 6px; font-size: 14px; }
+    .detail ul, .match ul { padding-left: 18px; margin: 6px 0; }
+    .upload-box {
+      border: 1px dashed var(--line);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .status { color: var(--muted); margin: 8px 0; min-height: 20px; }
+    .error { color: #b42318; }
+    .score { color: var(--accent-2); font-weight: 800; }
+    .match-item {
+      border-top: 1px solid var(--line);
+      padding: 12px 0;
+    }
+    @media (max-width: 1120px) {
+      main { grid-template-columns: 260px minmax(0, 1fr); }
+      .match { grid-column: 1 / -1; }
+    }
+    @media (max-width: 760px) {
+      header { height: auto; align-items: flex-start; gap: 8px; padding: 12px; flex-direction: column; }
+      main { grid-template-columns: 1fr; padding: 12px; }
+      aside { height: auto; position: static; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>JDClaw</h1>
+    <div id="meta" class="meta">加载中...</div>
+  </header>
+  <main>
+    <aside>
+      <label for="company">公司</label>
+      <select id="company"></select>
+      <label for="category">岗位类别</label>
+      <select id="category"></select>
+      <label for="query">关键词</label>
+      <input id="query" placeholder="产品、物流、AI、SQL">
+      <label for="pageSize">每页数量</label>
+      <select id="pageSize">
+        <option>10</option>
+        <option selected>12</option>
+        <option>20</option>
+        <option>50</option>
+      </select>
+      <div style="height: 14px"></div>
+      <button id="search">筛选</button>
+      <div style="height: 8px"></div>
+      <button id="reset" class="secondary">重置</button>
+    </aside>
+
+    <section>
+      <div class="toolbar">
+        <strong id="count">岗位列表</strong>
+        <span class="meta" id="hint">点击岗位查看详情</span>
+      </div>
+      <div id="jobs" class="list"></div>
+      <div class="pager">
+        <button id="prev" class="secondary">上一页</button>
+        <span id="pageInfo">-</span>
+        <button id="next" class="secondary">下一页</button>
+      </div>
+    </section>
+
+    <section class="match">
+      <div class="upload-box">
+        <h2>简历匹配</h2>
+        <input id="resume" type="file" accept="application/pdf">
+        <div style="height: 8px"></div>
+        <button id="analyze">解析并匹配</button>
+        <div id="resumeStatus" class="status"></div>
+      </div>
+      <div class="detail" id="detail">
+        <h2>岗位详情</h2>
+        <p class="meta">还没有选择岗位。</p>
+      </div>
+      <div id="matches"></div>
+    </section>
+  </main>
+
+  <script>
+    const state = { page: 1, pageSize: 12, selectedId: null, runId: null };
+    const $ = (id) => document.getElementById(id);
+
+    async function api(path, options) {
+      const response = await fetch(path, options);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || '请求失败');
+      return data;
+    }
+
+    async function loadMeta() {
+      const data = await api('/api/meta');
+      $('meta').textContent = `${data.total_jobs} 个 JD · ${data.model}`;
+      $('company').innerHTML = '<option value="">全部公司</option>' + data.companies.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+      $('category').innerHTML = '<option value="">全部类别</option>' + data.categories.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+    }
+
+    async function loadJobs() {
+      const params = new URLSearchParams({
+        page: state.page,
+        page_size: $('pageSize').value,
+        company: $('company').value,
+        category: $('category').value,
+        q: $('query').value.trim()
+      });
+      const data = await api('/api/jobs?' + params.toString());
+      state.pageSize = data.page_size;
+      $('count').textContent = `岗位列表 · ${data.total} 个`;
+      $('pageInfo').textContent = data.total_pages ? `${data.page} / ${data.total_pages}` : '0 / 0';
+      $('prev').disabled = data.page <= 1;
+      $('next').disabled = data.page >= data.total_pages;
+      $('jobs').innerHTML = data.items.map(renderJob).join('') || '<p class="meta">没有匹配的岗位。</p>';
+      document.querySelectorAll('.job').forEach(node => node.addEventListener('click', () => selectJob(node.dataset.id)));
+    }
+
+    function renderJob(job) {
+      const skills = (job.skills || []).slice(0, 5).map(skill => `<span class="tag">${escapeHtml(skill)}</span>`).join('');
+      return `<article class="job ${job.id === state.selectedId ? 'active' : ''}" data-id="${escapeHtml(job.id)}">
+        <div class="job-title"><span>${escapeHtml(job.title)}</span><span class="tag">${escapeHtml(job.category)}</span></div>
+        <div class="meta">${escapeHtml(job.company || '未知公司')} · ${escapeHtml(job.experience || '经验不限')} · ${escapeHtml(job.education || '学历不限')}</div>
+        <div class="summary">${escapeHtml(job.summary || '').slice(0, 180)}</div>
+        <div class="tags">${skills}</div>
+      </article>`;
+    }
+
+    async function selectJob(id) {
+      state.selectedId = id;
+      const job = await api('/api/jobs/' + encodeURIComponent(id));
+      document.querySelectorAll('.job').forEach(node => node.classList.toggle('active', node.dataset.id === id));
+      $('detail').innerHTML = `<h2>${escapeHtml(job.title)}</h2>
+        <div class="meta">${escapeHtml(job.company)} · ${escapeHtml(job.category)} · ${escapeHtml(job.path)}</div>
+        <h3>摘要</h3><p>${escapeHtml(job.summary || '无')}</p>
+        <h3>职责</h3>${renderList(job.responsibilities)}
+        <h3>要求</h3>${renderList(job.requirements)}
+        <h3>技能</h3><div class="tags">${(job.skills || []).map(v => `<span class="tag">${escapeHtml(v)}</span>`).join('')}</div>`;
+    }
+
+    async function analyzeAndMatch() {
+      const file = $('resume').files[0];
+      if (!file) {
+        setStatus('请先选择 PDF 简历。', true);
+        return;
+      }
+      $('analyze').disabled = true;
+      $('matches').innerHTML = '';
+      try {
+        setStatus('正在上传并解析简历...');
+        const form = new FormData();
+        form.append('resume', file);
+        const analysis = await api('/api/resumes/analyze', { method: 'POST', body: form });
+        state.runId = analysis.run_id;
+        setStatus('简历解析完成，正在匹配 JD...');
+        const report = await api('/api/matches', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ run_id: state.runId })
+        });
+        setStatus(`匹配完成，共评估 ${report.jd_count} 个 JD。`);
+        renderMatches(report.deepseek_match.best_matches || []);
+      } catch (error) {
+        setStatus(error.message, true);
+      } finally {
+        $('analyze').disabled = false;
+      }
+    }
+
+    function renderMatches(items) {
+      $('matches').innerHTML = '<h2>推荐岗位</h2>' + (items.map(item => `
+        <div class="match-item">
+          <h3>${escapeHtml(item.rank)}. ${escapeHtml(item.company || '')} ${escapeHtml(item.title || '')} <span class="score">${escapeHtml(item.score)}</span></h3>
+          <div class="meta">${escapeHtml(item.match_level || '')} · ${escapeHtml(item.jd_path || '')}</div>
+          <p>${escapeHtml(item.application_angle || '')}</p>
+          <strong>匹配原因</strong>${renderList(item.why_match)}
+          <strong>风险</strong>${renderList(item.risks)}
+        </div>`).join('') || '<p class="meta">没有匹配结果。</p>');
+    }
+
+    function renderList(values) {
+      if (!values || !values.length) return '<p class="meta">无</p>';
+      return '<ul>' + values.map(v => `<li>${escapeHtml(v)}</li>`).join('') + '</ul>';
+    }
+
+    function setStatus(message, isError) {
+      $('resumeStatus').textContent = message;
+      $('resumeStatus').className = 'status' + (isError ? ' error' : '');
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    $('search').addEventListener('click', () => { state.page = 1; loadJobs(); });
+    $('reset').addEventListener('click', () => {
+      $('company').value = '';
+      $('category').value = '';
+      $('query').value = '';
+      state.page = 1;
+      loadJobs();
+    });
+    $('prev').addEventListener('click', () => { state.page -= 1; loadJobs(); });
+    $('next').addEventListener('click', () => { state.page += 1; loadJobs(); });
+    $('pageSize').addEventListener('change', () => { state.page = 1; loadJobs(); });
+    $('query').addEventListener('keydown', event => { if (event.key === 'Enter') { state.page = 1; loadJobs(); }});
+    $('analyze').addEventListener('click', analyzeAndMatch);
+
+    loadMeta().then(loadJobs).catch(error => {
+      $('meta').textContent = error.message;
+    });
+  </script>
+</body>
+</html>
+"""
