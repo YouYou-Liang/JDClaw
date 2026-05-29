@@ -1,8 +1,11 @@
 import re
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from html import escape
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Optional
+
+
+CHINA_TZ = timezone(timedelta(hours=8))
 
 
 def safe_slug(value: str, fallback: str = "job", max_len: int = 80) -> str:
@@ -65,7 +68,26 @@ def write_text(path: Path, content: str) -> None:
 
 def parse_since_date(value: str) -> datetime:
     parsed = date.fromisoformat(value)
-    return datetime.combine(parsed, time.min, tzinfo=timezone.utc)
+    return datetime.combine(parsed, time.min, tzinfo=CHINA_TZ).astimezone(timezone.utc)
+
+
+def date_text_to_iso(value: str) -> Optional[str]:
+    match = re.search(
+        r"(?P<year>20\d{2})\s*(?:-|/|年)\s*(?P<month>\d{1,2})\s*(?:-|/|月)\s*(?P<day>\d{1,2})",
+        value,
+    )
+    if not match:
+        return None
+    try:
+        parsed = datetime(
+            int(match.group("year")),
+            int(match.group("month")),
+            int(match.group("day")),
+            tzinfo=CHINA_TZ,
+        )
+    except ValueError:
+        return None
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def timestamp_to_iso(value: Any) -> Optional[str]:

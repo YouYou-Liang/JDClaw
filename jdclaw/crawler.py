@@ -94,7 +94,16 @@ def crawl_new_since(
 
         should_stop = False
         for job in jobs:
+            try:
+                job = adapter.hydrate_job(job)
+            except Exception as exc:
+                results.append(
+                    CrawlResult(job.company, job.job_id, job.title, job.url, None, False, str(exc))
+                )
+                continue
             job_dt = iso_to_datetime(job.posted_at)
+            if job_dt is None:
+                continue
             if job_dt is not None and job_dt < since_dt:
                 should_stop = True
                 continue
