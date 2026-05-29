@@ -12,13 +12,22 @@ class AlibabaAdapter(Adapter):
     list_url = "https://campus-talent.alibaba.com/campus/position"
     search_url = "https://campus-talent.alibaba.com/position/search"
     detail_url = "https://campus-talent.alibaba.com/position/detail"
+    batch_id = 100000540002
 
     def list_jobs(self, limit: int) -> List[Job]:
         try:
             self.http.get_text(self.list_url)
+            csrf = self.http.cookie_value("XSRF-TOKEN")
             payload = self.http.post_json(
                 self.search_url,
-                {"pageSize": limit, "pageIndex": 1, "channel": "campus", "language": "zh"},
+                {
+                    "batchId": self.batch_id,
+                    "pageSize": limit,
+                    "pageIndex": 1,
+                    "channel": "campus_group_official_site",
+                    "language": "zh",
+                },
+                params={"_csrf": csrf},
                 headers={"Referer": self.list_url, "X-Requested-With": "XMLHttpRequest"},
             )
             jobs = self._jobs_from_payload(payload)
@@ -36,7 +45,12 @@ class AlibabaAdapter(Adapter):
         try:
             payload = self.http.post_json(
                 self.detail_url,
-                {"id": job.job_id, "channel": "campus", "language": "zh"},
+                {
+                    "id": job.job_id.split("?")[0],
+                    "channel": "campus_group_official_site",
+                    "language": "zh",
+                },
+                params={"_csrf": self.http.cookie_value("XSRF-TOKEN")},
                 headers={"Referer": job.url, "X-Requested-With": "XMLHttpRequest"},
             )
             detail = _first_dict_with_title(payload) or payload
@@ -57,7 +71,7 @@ class AlibabaAdapter(Adapter):
             title = first_present(item, ["name", "title", "positionName"])
             if not job_id or not title:
                 continue
-            url = f"https://campus-talent.alibaba.com/campus/position/{job_id}"
+            url = f"https://campus-talent.alibaba.com/campus/position/{job_id}?batchId={self.batch_id}"
             jobs.append(Job(self.company, job_id, title, url, item))
         return jobs
 

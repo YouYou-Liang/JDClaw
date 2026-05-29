@@ -1,5 +1,5 @@
-import json
 import re
+import time
 from typing import Any, Iterable, List
 
 from ..browser import extract_body_with_playwright, extract_links_with_playwright
@@ -12,34 +12,46 @@ from .base import Adapter
 class TencentAdapter(Adapter):
     company = "tencent"
     list_url = "https://join.qq.com/post.html?pid=1"
-    api_candidates = (
-        "https://join.qq.com/api/post/Query",
-        "https://join.qq.com/api/v1/position/search",
-    )
+    search_url = "https://join.qq.com/api/v1/position/searchPosition"
 
     def list_jobs(self, limit: int) -> List[Job]:
-        for url in self.api_candidates:
-            try:
-                payload = self.http.post_json(
-                    url,
-                    {"pageIndex": 1, "pageSize": limit, "pid": 1},
-                    headers={"Referer": self.list_url},
-                )
-                jobs = self._jobs_from_payload(payload)
-                if jobs:
-                    return jobs[:limit]
-            except HttpError:
-                continue
+        try:
+            payload = self.http.post_json(
+                self.search_url,
+                {
+                    "pageIndex": 1,
+                    "pageSize": limit,
+                    "positionType": "",
+                    "recruitType": 1,
+                    "keyWord": "",
+                },
+                params={"timestamp": int(time.time() * 1000)},
+                headers={"Referer": self.list_url},
+            )
+            jobs = self._jobs_from_payload(payload)
+            if jobs:
+                return jobs[:limit]
+        except HttpError:
+            pass
         links = extract_links_with_playwright(self.list_url, ["join.qq.com", "post"], limit)
         return [self._job_from_url(link) for link in links]
 
     def fetch_job_html(self, job: Job) -> str:
         raw = job.raw
-        if raw.get("Responsibility") or raw.get("Requirement") or raw.get("content"):
+        if raw:
             return html_document(
                 job.title,
                 {
-                    "职位信息": first_present(raw, ["LocationName", "Location", "BGName"]),
+                    "职位信息": "\n".join(
+                        filter(
+                            None,
+                            [
+                                first_present(raw, ["workCities", "LocationName", "Location"]),
+                                first_present(raw, ["bgs", "BGName"]),
+                                first_present(raw, ["projectName", "recruitLabelName"]),
+                            ],
+                        )
+                    ),
                     "职位描述": first_present(raw, ["Responsibility", "responsibility", "content"]),
                     "职位要求": first_present(raw, ["Requirement", "requirement"]),
                 },
@@ -55,8 +67,11 @@ class TencentAdapter(Adapter):
     def _jobs_from_payload(self, payload: Any) -> List[Job]:
         jobs = []
         for item in _walk_dicts(payload):
-            job_id = first_present(item, ["PostId", "postId", "id", "ID"])
-            title = first_present(item, ["RecruitPostName", "PostName", "title", "name"])
+            job_id = first_present(item, ["postId", "PostId", "id", "ID"])
+            title = first_present(
+                item,
+                ["positionTitle", "RecruitPostName", "PostName", "title", "name"],
+            )
             if not job_id or not title:
                 continue
             url = f"https://join.qq.com/post_detail.html?pid=1&id={job_id}"
@@ -70,11 +85,6 @@ class TencentAdapter(Adapter):
 
 
 def _walk_dicts(value: Any) -> Iterable[dict]:
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except json.JSONDecodeError:
-            return
     if isinstance(value, dict):
         yield value
         for item in value.values():

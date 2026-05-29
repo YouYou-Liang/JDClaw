@@ -41,7 +41,11 @@ class HttpClient:
         url: str,
         payload: Mapping[str, Any],
         headers: Optional[Mapping[str, str]] = None,
+        params: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
+        if params:
+            sep = "&" if "?" in url else "?"
+            url = url + sep + urlencode({k: v for k, v in params.items() if v is not None})
         text = self._request(
             "POST",
             url,
@@ -83,3 +87,9 @@ class HttpClient:
             raise HttpError(f"{method} {url} failed with HTTP {exc.code}: {detail}") from exc
         except URLError as exc:
             raise HttpError(f"{method} {url} failed: {exc.reason}") from exc
+
+    def cookie_value(self, name: str) -> Optional[str]:
+        for cookie in self.cookie_jar:
+            if cookie.name == name:
+                return cookie.value
+        return None

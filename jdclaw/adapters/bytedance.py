@@ -1,4 +1,4 @@
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, List
 
 from ..browser import extract_body_with_playwright, extract_links_with_playwright
 from ..http import HttpError
@@ -42,17 +42,40 @@ class BytedanceAdapter(Adapter):
         return rendered
 
     def _list_jobs_from_api(self, limit: int) -> List[Job]:
-        payload = self.http.get_json(
+        request_payload = {
+            "keyword": "",
+            "limit": limit,
+            "offset": 0,
+            "job_category_id_list": [],
+            "tag_id_list": [],
+            "location_code_list": [],
+            "subject_id_list": [],
+            "recruitment_id_list": [],
+            "portal_type": 3,
+            "job_function_id_list": [],
+            "storefront_id_list": [],
+            "portal_entrance": 1,
+        }
+        payload = self.http.post_json(
             self.api_url,
+            request_payload,
             headers={"Referer": self.list_url},
             params={
                 "keyword": "",
                 "limit": limit,
                 "offset": 0,
-                "portal_type": 6,
+                "job_category_id_list": "",
+                "tag_id_list": "",
+                "location_code_list": "",
+                "subject_id_list": "",
+                "recruitment_id_list": "",
+                "portal_type": 3,
+                "job_function_id_list": "",
+                "storefront_id_list": "",
+                "portal_entrance": 1,
             },
         )
-        rows = list(_walk_lists(payload))
+        rows = payload.get("data", {}).get("job_post_list", [])
         jobs = []
         for item in rows:
             if not isinstance(item, dict):
@@ -76,13 +99,3 @@ class BytedanceAdapter(Adapter):
             first_present(raw, ["recruit_type", "type"]),
         ]
         return "\n".join(field for field in fields if field)
-
-
-def _walk_lists(value: Any) -> Iterable[Any]:
-    if isinstance(value, list):
-        for item in value:
-            yield item
-            yield from _walk_lists(item)
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _walk_lists(item)
