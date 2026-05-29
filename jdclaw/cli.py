@@ -2,7 +2,7 @@ import argparse
 import sys
 
 from .adapters import company_names
-from .crawler import crawl_company, crawl_new_since
+from .crawler import crawl_company, crawl_incremental, crawl_new_since
 
 
 def main(argv=None) -> int:
@@ -23,15 +23,30 @@ def main(argv=None) -> int:
         help="crawl new jobs on or after YYYY-MM-DD; uses local state to avoid duplicates",
     )
     crawl_parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help="crawl jobs not already present in output/state, without requiring post dates",
+    )
+    crawl_parser.add_argument(
         "--state",
         help="state file for duplicate detection; defaults to <output>/.jdclaw_state.json",
     )
-    crawl_parser.add_argument("--page-size", type=int, default=20, help="page size for --since")
-    crawl_parser.add_argument("--max-pages", type=int, default=50, help="max pages for --since")
+    crawl_parser.add_argument("--page-size", type=int, default=20, help="page size for paged crawls")
+    crawl_parser.add_argument("--max-pages", type=int, default=50, help="max pages for paged crawls")
 
     args = parser.parse_args(argv)
     if args.command == "crawl":
-        if args.since:
+        if args.incremental and args.since:
+            crawl_parser.error("--incremental cannot be used with --since")
+        if args.incremental:
+            results = crawl_incremental(
+                args.company,
+                args.output,
+                state_path=args.state,
+                page_size=args.page_size,
+                max_pages=args.max_pages,
+            )
+        elif args.since:
             results = crawl_new_since(
                 args.company,
                 args.since,
@@ -42,7 +57,7 @@ def main(argv=None) -> int:
             )
         else:
             if args.limit is None:
-                crawl_parser.error("--limit is required unless --since is provided")
+                crawl_parser.error("--limit is required unless --since or --incremental is provided")
             results = crawl_company(args.company, args.limit, args.output)
         ok_count = 0
         for result in results:

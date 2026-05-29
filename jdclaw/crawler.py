@@ -127,6 +127,62 @@ def crawl_new_since(
     return results
 
 
+def crawl_incremental(
+    company: str,
+    output_dir: str = "output",
+    state_path: Optional[str] = None,
+    page_size: int = 20,
+    max_pages: int = 50,
+) -> List[CrawlResult]:
+    if company == "all":
+        results: List[CrawlResult] = []
+        for name in company_names():
+            results.extend(crawl_incremental(name, output_dir, state_path, page_size, max_pages))
+        return results
+    adapter_cls = ADAPTERS.get(company)
+    if not adapter_cls:
+        raise ValueError(f"Unknown company: {company}. Available: {', '.join(company_names())}")
+    if page_size < 1:
+        raise ValueError("page_size must be >= 1")
+
+    adapter = adapter_cls(HttpClient())
+    store = HtmlStore(output_dir)
+    state = CrawlState(state_path or str(Path(output_dir) / ".jdclaw_state.json"))
+    results: List[CrawlResult] = []
+    seen_in_run = set()
+
+    for page in range(1, max_pages + 1):
+        try:
+            jobs = list(unique_jobs(adapter.list_jobs_page(page, page_size)))
+        except Exception as exc:
+            results.append(
+                CrawlResult(company, "LIST", f"job list page {page}", "", None, False, str(exc))
+            )
+            break
+        if not jobs:
+            break
+
+        for job in jobs:
+            key = (job.company, job.job_id)
+            if key in seen_in_run:
+                continue
+            seen_in_run.add(key)
+
+            if store.exists(job):
+                state.mark_seen(job.company, job.job_id)
+                continue
+            if state.has_seen(job.company, job.job_id):
+                continue
+
+            result = _save_job(adapter, store, job)
+            results.append(result)
+            if result.ok:
+                state.mark_seen(job.company, job.job_id)
+
+        state.save()
+    return results
+
+
 def _save_job(adapter, store: HtmlStore, job: Job) -> CrawlResult:
     try:
         html = adapter.fetch_job_html(job)

@@ -31,6 +31,30 @@ class MixedDateAdapter(Adapter):
         return f"<h1>{job.title}</h1>"
 
 
+class IncrementalAdapter(Adapter):
+    company = "incremental"
+
+    pages = {
+        1: [
+            Job("incremental", "existing", "Existing", "https://example.com/existing", {}),
+            Job("incremental", "new-1", "New 1", "https://example.com/new-1", {}),
+        ],
+        2: [
+            Job("incremental", "new-1", "New 1", "https://example.com/new-1", {}),
+            Job("incremental", "new-2", "New 2", "https://example.com/new-2", {}),
+        ],
+    }
+
+    def list_jobs(self, limit):
+        return self.pages[1][:limit]
+
+    def list_jobs_page(self, page, page_size):
+        return self.pages.get(page, [])[:page_size]
+
+    def fetch_job_html(self, job):
+        return f"<h1>{job.title}</h1>"
+
+
 def test_crawl_new_since_continues_after_mixed_old_and_new_page(monkeypatch, tmp_path):
     monkeypatch.setitem(crawler.ADAPTERS, "mixed", MixedDateAdapter)
 
@@ -46,3 +70,29 @@ def test_crawl_new_since_continues_after_mixed_old_and_new_page(monkeypatch, tmp
     assert (Path(tmp_path) / "mixed" / "new-1-new-1" / "content.html").exists()
     assert (Path(tmp_path) / "mixed" / "new-2-new-2" / "content.html").exists()
     assert not (Path(tmp_path) / "mixed" / "old-2-old-2" / "content.html").exists()
+
+
+def test_crawl_incremental_saves_only_unseen_jobs(monkeypatch, tmp_path):
+    monkeypatch.setitem(crawler.ADAPTERS, "incremental", IncrementalAdapter)
+    existing = Job("incremental", "existing", "Existing", "https://example.com/existing", {})
+    crawler.HtmlStore(str(tmp_path)).save(existing, "<h1>existing</h1>")
+
+    results = crawler.crawl_incremental(
+        "incremental",
+        str(tmp_path),
+        page_size=20,
+        max_pages=5,
+    )
+
+    assert [result.job_id for result in results] == ["new-1", "new-2"]
+    assert (Path(tmp_path) / "incremental" / "existing-existing" / "content.html").exists()
+    assert (Path(tmp_path) / "incremental" / "new-1-new-1" / "content.html").exists()
+    assert (Path(tmp_path) / "incremental" / "new-2-new-2" / "content.html").exists()
+
+    second_results = crawler.crawl_incremental(
+        "incremental",
+        str(tmp_path),
+        page_size=20,
+        max_pages=5,
+    )
+    assert second_results == []

@@ -23,6 +23,7 @@ output/
 python -m jdclaw crawl --company bytedance --limit 10 --output output
 python -m jdclaw crawl --company all --limit 20 --output output
 python -m jdclaw crawl --company all --since 2026-05-15 --output output
+python -m jdclaw crawl --company tencent --incremental --output output
 ```
 
 Python API:
@@ -35,6 +36,7 @@ results = crawl_company("bytedance", limit=10, output_dir="output")
 
 Incremental crawls keep their de-duplication state in `output/.jdclaw_state.json`.
 Tencent detail pages are rendered per JD so the crawler can use dates from the JD page when the page exposes them.
+For Tencent daily updates, use `--incremental` instead of `--since`: Tencent does not expose reliable post dates, so the crawler scans the current listing pages and saves only job IDs not already present in `output` or the state file.
 
 The crawler uses official JSON endpoints when they are available. If an endpoint is blocked or changed, it can fall back to Playwright-rendered pages:
 
