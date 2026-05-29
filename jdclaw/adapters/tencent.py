@@ -61,13 +61,16 @@ class TencentAdapter(Adapter):
     def hydrate_job(self, job: Job) -> Job:
         if job.posted_at:
             return job
-        rendered = extract_body_with_playwright(
-            job.url,
-            [".detail", ".post_detail", "[class*=detail]", "main", "#app"],
-            wait_ms=6000,
-        )
+        try:
+            rendered = extract_body_with_playwright(
+                job.url,
+                [".detail", ".post_detail", "[class*=detail]", "main", "#app"],
+                wait_ms=6000,
+            )
+        except Exception:
+            return job
         if not rendered:
-            raise RuntimeError(f"Unable to render job detail: {job.url}")
+            return job
         posted_at = _extract_posted_at(rendered)
         raw = dict(job.raw)
         raw["_detail_html"] = rendered
