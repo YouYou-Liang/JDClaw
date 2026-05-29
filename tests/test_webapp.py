@@ -11,20 +11,21 @@ def test_jobs_api_paginates_and_filters(tmp_path):
     job_dir = tmp_path / "output" / "alibaba" / "产品-1"
     job_dir.mkdir(parents=True)
     (job_dir / "parsed.json").write_text(
-        '{"title":"电商产品经理","company":"alibaba","summary":"商家体验","skills":["SQL"]}',
+        '{"title":"电商产品经理实习生","company":"alibaba","summary":"商家体验","skills":["SQL"]}',
         encoding="utf-8",
     )
     app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
     client = app.test_client()
 
-    response = client.get("/api/jobs?page=1&page_size=1&category=产品&q=商家")
+    response = client.get("/api/jobs?page=1&page_size=1&category=产品&employment_type=实习&q=商家")
 
     assert response.status_code == 200
     data = response.get_json()
     assert data["total"] == 1
-    assert data["items"][0]["title"] == "电商产品经理"
+    assert data["items"][0]["title"] == "电商产品经理实习生"
     assert data["items"][0]["company_key"] == "alibaba"
     assert data["items"][0]["company_label"] == "阿里巴巴"
+    assert data["items"][0]["employment_type"] == "实习"
 
 
 def test_meta_deduplicates_company_options(tmp_path):
@@ -46,6 +47,7 @@ def test_meta_deduplicates_company_options(tmp_path):
     jobs = client.get("/api/jobs?company=bytedance").get_json()
 
     assert meta["companies"] == [{"key": "bytedance", "label": "字节跳动"}]
+    assert meta["employment_types"] == ["实习", "正式"]
     assert jobs["total"] == 3
 
 

@@ -24,6 +24,8 @@ CATEGORIES = [
     "其他",
 ]
 
+EMPLOYMENT_TYPES = ["实习", "正式"]
+
 
 @dataclass(frozen=True)
 class JobRecord:
@@ -42,6 +44,7 @@ class JobRecord:
     education: str
     location: str
     job_type: str
+    employment_type: str
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -60,6 +63,7 @@ class JobRecord:
             "education": self.education,
             "location": self.location,
             "job_type": self.job_type,
+            "employment_type": self.employment_type,
         }
 
 
@@ -79,6 +83,7 @@ def filter_jobs(
     *,
     company: str = "",
     category: str = "",
+    employment_type: str = "",
     query: str = "",
 ) -> List[JobRecord]:
     query = query.strip().lower()
@@ -87,6 +92,8 @@ def filter_jobs(
         if company and job.company_key != company:
             continue
         if category and job.category != category:
+            continue
+        if employment_type and job.employment_type != employment_type:
             continue
         if query and query not in _job_text(job).lower():
             continue
@@ -179,6 +186,10 @@ def match_resume_to_jobs(
         raise DeepSeekError(f"DeepSeek returned invalid match JSON: {exc}") from exc
     if not isinstance(deepseek_match, dict):
         raise DeepSeekError("DeepSeek returned match JSON that is not an object")
+    deepseek_match["best_matches"] = _normalized_best_matches(
+        deepseek_match.get("best_matches", []),
+        all_jobs,
+    )
     return {
         "jd_count": len(all_jobs),
         "shortlist_count": len(shortlist),
@@ -212,6 +223,7 @@ def _job_from_parsed(path: Path, data: Dict[str, Any]) -> JobRecord:
         education=str(data.get("education") or ""),
         location=str(data.get("location") or ""),
         job_type=str(data.get("job_type") or ""),
+        employment_type=classify_employment_type(data),
     )
 
 
@@ -276,6 +288,22 @@ def categorize_job(data: Dict[str, Any]) -> str:
     return "其他"
 
 
+def classify_employment_type(data: Dict[str, Any]) -> str:
+    text = _flatten(
+        [
+            data.get("title", ""),
+            data.get("job_type", ""),
+            data.get("experience", ""),
+            data.get("summary", ""),
+            data.get("requirements", []),
+        ]
+    ).lower()
+    internship_terms = ["实习", "intern", "internship"]
+    if any(term in text for term in internship_terms):
+        return "实习"
+    return "正式"
+
+
 def _path_id(path: Path) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]+", "_", str(path.with_suffix(""))).strip("_")
 
@@ -302,8 +330,53 @@ def _job_text(job: JobRecord) -> str:
             job.education,
             job.location,
             job.job_type,
+            job.employment_type,
         ]
     )
+
+
+def _normalized_best_matches(matches: Any, jobs: List[JobRecord]) -> List[Dict[str, Any]]:
+    if not isinstance(matches, list):
+        return []
+    by_path = {job.path: job for job in jobs}
+    by_title_company = {
+        (_compact(job.title), _compact(job.company_label or job.company)): job for job in jobs
+    }
+    normalized = []
+    for index, match in enumerate(matches, start=1):
+        if not isinstance(match, dict):
+            continue
+        item = dict(match)
+        job = by_path.get(str(item.get("jd_path") or ""))
+        if job is None:
+            job = by_title_company.get(
+                (_compact(item.get("title")), _compact(item.get("company")))
+            )
+        if job is not None:
+            item["job_id"] = job.id
+            item["company"] = job.company_label or job.company
+            item["title"] = job.title
+            item["jd_path"] = job.path
+        item["_score_value"] = _score_value(item.get("score"))
+        item["_original_order"] = index
+        normalized.append(item)
+    normalized.sort(key=lambda item: (-item["_score_value"], item["_original_order"]))
+    for rank, item in enumerate(normalized, start=1):
+        item["rank"] = rank
+        item.pop("_score_value", None)
+        item.pop("_original_order", None)
+    return normalized
+
+
+def _score_value(value: Any) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    match = re.search(r"\d+(?:\.\d+)?", str(value or ""))
+    return float(match.group(0)) if match else 0.0
+
+
+def _compact(value: Any) -> str:
+    return re.sub(r"\s+", "", str(value or "").lower())
 
 
 def _flatten(value: Any) -> str:

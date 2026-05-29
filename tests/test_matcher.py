@@ -1,4 +1,12 @@
-from jdclaw.matcher import categorize_job, filter_jobs, load_jobs, local_shortlist, paginate
+from jdclaw.matcher import (
+    categorize_job,
+    classify_employment_type,
+    filter_jobs,
+    load_jobs,
+    local_shortlist,
+    match_resume_to_jobs,
+    paginate,
+)
 
 
 def test_load_jobs_categorizes_and_filters(tmp_path):
@@ -26,12 +34,19 @@ def test_load_jobs_categorizes_and_filters(tmp_path):
     assert jobs[0].category == "产品"
     assert filter_jobs(jobs, company="bytedance") == jobs
     assert filter_jobs(jobs, category="产品") == jobs
+    assert filter_jobs(jobs, employment_type="实习") == jobs
+    assert filter_jobs(jobs, employment_type="正式") == []
     assert filter_jobs(jobs, query="物流") == jobs
     assert filter_jobs(jobs, query="硬件") == []
 
 
 def test_categorize_job_falls_back_to_other():
     assert categorize_job({"title": "秘书", "summary": "行政支持"}) == "其他"
+
+
+def test_classify_employment_type():
+    assert classify_employment_type({"title": "产品经理实习生"}) == "实习"
+    assert classify_employment_type({"title": "产品经理", "job_type": "全职"}) == "正式"
 
 
 def test_paginate_bounds_page_size():
@@ -61,3 +76,42 @@ def test_local_shortlist_prioritizes_resume_terms(tmp_path):
 
     assert shortlist[0]["title"] == "电商产品经理"
     assert shortlist[0]["local_score"] > shortlist[1]["local_score"]
+
+
+def test_match_resume_to_jobs_sorts_and_enriches_matches(tmp_path, monkeypatch):
+    class FakeHttpClient:
+        def post_json(self, url, payload, headers):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": """
+{
+  "best_matches": [
+    {"rank": 1, "score": 70, "company": "a", "title": "低分岗位", "jd_path": "missing"},
+    {"rank": 2, "score": 95, "company": "a", "title": "电商产品经理", "jd_path": "%s"}
+  ]
+}
+"""
+                            % product_path
+                        }
+                    }
+                ]
+            }
+
+    product_dir = tmp_path / "output" / "a" / "产品-1"
+    product_dir.mkdir(parents=True)
+    product_path = product_dir / "parsed.json"
+    product_path.write_text(
+        '{"title":"电商产品经理","company":"a","summary":"商家体验","skills":["SQL"]}',
+        encoding="utf-8",
+    )
+    jobs = load_jobs(str(tmp_path / "output"))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+
+    report = match_resume_to_jobs({"skills": ["SQL"]}, jobs, http_client=FakeHttpClient())
+
+    matches = report["deepseek_match"]["best_matches"]
+    assert matches[0]["score"] == 95
+    assert matches[0]["rank"] == 1
+    assert matches[0]["job_id"] == jobs[0].id
