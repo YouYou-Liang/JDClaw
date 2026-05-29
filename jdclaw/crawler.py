@@ -107,6 +107,9 @@ def crawl_new_since(
             if job_dt is not None and job_dt < since_dt:
                 should_stop = True
                 continue
+            if store.exists(job):
+                state.mark_seen(job.company, job.job_id)
+                continue
             if state.has_seen(job.company, job.job_id):
                 continue
             result = _save_job(adapter, store, job)

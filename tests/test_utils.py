@@ -26,9 +26,12 @@ def test_unique_jobs_deduplicates_by_company_id_url():
 
 def test_store_writes_content_html(tmp_path):
     job = Job("bytedance", "123", "算法工程师", "https://example.com", {})
-    path = HtmlStore(str(tmp_path)).save(job, "<h1>hello</h1>")
+    store = HtmlStore(str(tmp_path))
+    path = store.save(job, "<h1>hello</h1>")
     assert path.name == "content.html"
     assert path.read_text(encoding="utf-8") == "<h1>hello</h1>"
+    assert store.path_for(job) == path
+    assert store.exists(job)
 
 
 def test_timestamp_to_iso_handles_milliseconds():
