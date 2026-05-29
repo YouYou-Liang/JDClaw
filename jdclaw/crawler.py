@@ -93,6 +93,7 @@ def crawl_new_since(
             break
 
         should_stop = False
+        page_had_dated_jobs = False
         for job in jobs:
             try:
                 job = adapter.hydrate_job(job)
@@ -104,6 +105,7 @@ def crawl_new_since(
             job_dt = iso_to_datetime(job.posted_at)
             if job_dt is None:
                 continue
+            page_had_dated_jobs = True
             if job_dt is not None and job_dt < since_dt:
                 should_stop = True
                 continue
@@ -118,6 +120,8 @@ def crawl_new_since(
                 state.mark_seen(job.company, job.job_id)
 
         state.save()
+        if not page_had_dated_jobs:
+            break
         if should_stop:
             break
     return results
