@@ -120,12 +120,29 @@ def create_app(
         if not isinstance(resume_analysis, dict):
             return jsonify({"error": "resume_analysis or run_id is required"}), 400
 
+        all_jobs = load_jobs(app.config["JDCLAW_OUTPUT_DIR"])
+        filtered_jobs = filter_jobs(
+            all_jobs,
+            company=str(data.get("company") or ""),
+            category=str(data.get("category") or ""),
+            employment_type=str(data.get("employment_type") or ""),
+            query=str(data.get("q") or ""),
+        )
+        if not filtered_jobs:
+            return jsonify({"error": "当前筛选条件下没有可匹配的 JD"}), 400
+
         try:
             report = match_resume_to_jobs(
                 resume_analysis,
-                load_jobs(app.config["JDCLAW_OUTPUT_DIR"]),
+                filtered_jobs,
                 model=app.config["JDCLAW_MODEL"],
             )
+            report["match_filters"] = {
+                "company": str(data.get("company") or ""),
+                "category": str(data.get("category") or ""),
+                "employment_type": str(data.get("employment_type") or ""),
+                "q": str(data.get("q") or ""),
+            }
             if run_id:
                 report_path = Path(app.config["JDCLAW_UPLOAD_DIR"]) / run_id / "match_report.json"
                 write_text(report_path, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
@@ -438,9 +455,9 @@ INDEX_HTML = r"""
         const report = await api('/api/matches', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ run_id: state.runId })
+          body: JSON.stringify({ run_id: state.runId, ...currentFilters() })
         });
-        setStatus(`匹配完成，共评估 ${report.jd_count} 个 JD。`);
+        setStatus(`匹配完成，共评估 ${report.jd_count} 个 JD${activeFilterText() ? '（当前筛选范围）' : ''}。`);
         state.matchItems = sortMatches(report.deepseek_match.best_matches || []);
         state.matchVisible = 3;
         renderMatches();
@@ -449,6 +466,20 @@ INDEX_HTML = r"""
       } finally {
         $('analyze').disabled = false;
       }
+    }
+
+    function currentFilters() {
+      return {
+        company: $('company').value,
+        category: $('category').value,
+        employment_type: $('employmentType').value,
+        q: $('query').value.trim()
+      };
+    }
+
+    function activeFilterText() {
+      const filters = currentFilters();
+      return filters.company || filters.category || filters.employment_type || filters.q;
     }
 
     function renderMatches() {

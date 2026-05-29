@@ -68,6 +68,52 @@ def test_job_detail_page_loads(tmp_path):
     assert "返回 JD 列表" in response.get_data(as_text=True)
 
 
+def test_matches_api_uses_current_filters(tmp_path, monkeypatch):
+    product_dir = tmp_path / "output" / "alibaba" / "产品-1"
+    backend_dir = tmp_path / "output" / "tencent" / "后端-2"
+    product_dir.mkdir(parents=True)
+    backend_dir.mkdir(parents=True)
+    (product_dir / "parsed.json").write_text(
+        '{"title":"电商产品经理实习生","company":"alibaba","summary":"商家体验","skills":["SQL"]}',
+        encoding="utf-8",
+    )
+    (backend_dir / "parsed.json").write_text(
+        '{"title":"后端开发工程师","company":"tencent","summary":"Java 服务开发","skills":["Java"]}',
+        encoding="utf-8",
+    )
+
+    def fake_match_resume_to_jobs(resume_analysis, jobs, *, model, **kwargs):
+        selected = list(jobs)
+        return {
+            "jd_count": len(selected),
+            "shortlist_count": len(selected),
+            "model": model,
+            "local_shortlist": [],
+            "deepseek_match": {"best_matches": [{"title": job.title} for job in selected]},
+        }
+
+    monkeypatch.setattr("jdclaw.webapp.match_resume_to_jobs", fake_match_resume_to_jobs)
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+
+    response = client.post(
+        "/api/matches",
+        json={
+            "resume_analysis": {"target": "产品经理"},
+            "company": "alibaba",
+            "category": "产品",
+            "employment_type": "实习",
+            "q": "商家",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["jd_count"] == 1
+    assert data["deepseek_match"]["best_matches"] == [{"title": "电商产品经理实习生"}]
+    assert data["match_filters"]["company"] == "alibaba"
+
+
 def test_resume_upload_requires_pdf(tmp_path):
     app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
     client = app.test_client()
