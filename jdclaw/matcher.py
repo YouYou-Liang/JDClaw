@@ -130,13 +130,16 @@ def local_shortlist(
         positive = sum(3 for term in _strong_terms() if term.lower() in text)
         positive += sum(1 for term in _resume_terms() if term.lower() in text)
         negative = sum(2 for term in _negative_terms() if term.lower() in text)
+        experience_penalty, experience_fit = _experience_penalty(job)
         token_score = 0.0
         for token, count in resume_tokens.items():
             if len(token) >= 2 and token in text:
                 token_score += min(count, 3) * 0.2
-        score = positive + token_score - negative
+        score = positive + token_score - negative - experience_penalty
         item = job.as_dict()
         item["local_score"] = round(score, 2)
+        item["experience_penalty"] = experience_penalty
+        item["experience_fit"] = experience_fit
         shortlist.append(item)
     shortlist.sort(key=lambda item: item["local_score"], reverse=True)
     return shortlist[:limit]
@@ -458,6 +461,55 @@ def _negative_terms() -> List[str]:
     ]
 
 
+def _experience_penalty(job: JobRecord) -> tuple:
+    text = _job_text(job)
+    lowered = text.lower()
+    if job.employment_type == "实习":
+        return 0, "实习岗位，经验门槛适合秋招/实习候选人"
+    if any(term in lowered for term in _senior_terms()):
+        return 10, "包含专家/资深/负责人等高经验要求，秋招候选人匹配度较低"
+    max_years = _max_required_years(text)
+    if max_years >= 5:
+        return 10, f"要求 {max_years} 年及以上经验，明显高于秋招候选人阶段"
+    if max_years >= 3:
+        return 8, f"要求 {max_years} 年及以上经验，秋招候选人匹配度较低"
+    if max_years >= 2:
+        return 4, f"要求 {max_years} 年经验，对秋招候选人有一定门槛"
+    return 0, "未发现明显高年限经验门槛"
+
+
+def _senior_terms() -> List[str]:
+    return [
+        "专家",
+        "高级",
+        "资深",
+        "负责人",
+        "leader",
+        "lead",
+        "senior",
+        "principal",
+        "staff",
+    ]
+
+
+def _max_required_years(text: str) -> int:
+    years = []
+    patterns = [
+        r"(\d+)\s*(?:年|\+)\s*(?:以上|及以上|工作经验|经验)",
+        r"(\d+)\s*-\s*(\d+)\s*年",
+        r"(\d+)\s*年以上",
+        r"(\d+)\s*years?\s*(?:of)?\s*experience",
+        r"over\s*(\d+)\s*years?",
+        r"(\d+)\s*\+\s*years?",
+    ]
+    for pattern in patterns:
+        for match in re.finditer(pattern, text, re.I):
+            values = [int(value) for value in match.groups() if value and value.isdigit()]
+            if values:
+                years.append(max(values))
+    return max(years) if years else 0
+
+
 def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any]]) -> str:
     schema = {
         "best_matches": [
@@ -484,7 +536,11 @@ def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any
 3. 用 0-100 分评分；
 4. 排名前 10；
 5. 解释要具体引用简历能力和 JD 要求的对应关系；
-6. 对明显偏技术研发、算法工程、纯运营且不适合产品经理实习目标的岗位要降分。
+6. 对明显偏技术研发、算法工程、纯运营且不适合产品经理实习目标的岗位要降分；
+7. 经验要求是重要评分项：候选人是正在秋招的学生，如果 JD 标题或要求中包含“专家/资深/高级/负责人/Leader/Senior”等，或要求 3 年及以上工作经验，必须显著降分；
+8. 对专家/资深/负责人岗位，除非 JD 明确接受应届/实习，否则分数通常不应超过 45；
+9. 对 3 年及以上经验岗位，除非 JD 明确接受应届/实习，否则分数通常不应超过 55；
+10. 优先推荐实习、校招、应届、低经验门槛且与产品经理目标相关的 JD。
 
 输出 schema：
 {json.dumps(schema, ensure_ascii=False, indent=2)}

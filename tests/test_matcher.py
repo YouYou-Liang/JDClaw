@@ -78,6 +78,35 @@ def test_local_shortlist_prioritizes_resume_terms(tmp_path):
     assert shortlist[0]["local_score"] > shortlist[1]["local_score"]
 
 
+def test_local_shortlist_penalizes_senior_experience_requirements(tmp_path):
+    intern_dir = tmp_path / "output" / "a" / "实习-1"
+    expert_dir = tmp_path / "output" / "a" / "专家-2"
+    senior_dir = tmp_path / "output" / "a" / "三年-3"
+    intern_dir.mkdir(parents=True)
+    expert_dir.mkdir(parents=True)
+    senior_dir.mkdir(parents=True)
+    (intern_dir / "parsed.json").write_text(
+        '{"title":"电商产品经理实习生","company":"a","summary":"商家体验 数据分析","skills":["SQL"]}',
+        encoding="utf-8",
+    )
+    (expert_dir / "parsed.json").write_text(
+        '{"title":"电商产品解决方案专家","company":"a","summary":"商家体验 数据分析","skills":["SQL"]}',
+        encoding="utf-8",
+    )
+    (senior_dir / "parsed.json").write_text(
+        '{"title":"电商产品经理","company":"a","summary":"商家体验 数据分析","requirements":["3年以上产品经验"],"skills":["SQL"]}',
+        encoding="utf-8",
+    )
+    resume = {"candidate_profile": {"stage": "秋招学生", "target_roles": ["产品经理"]}}
+
+    shortlist = local_shortlist(resume, load_jobs(str(tmp_path / "output")), limit=3)
+
+    assert shortlist[0]["title"] == "电商产品经理实习生"
+    penalties = {item["title"]: item["experience_penalty"] for item in shortlist}
+    assert penalties["电商产品解决方案专家"] >= 8
+    assert penalties["电商产品经理"] >= 8
+
+
 def test_match_resume_to_jobs_sorts_and_enriches_matches(tmp_path, monkeypatch):
     class FakeHttpClient:
         def post_json(self, url, payload, headers):
