@@ -1,0 +1,88 @@
+from typing import Any, Dict, Iterable, List
+
+from ..browser import extract_body_with_playwright, extract_links_with_playwright
+from ..http import HttpError
+from ..models import Job
+from ..utils import first_present, html_document
+from .base import Adapter
+
+
+class BytedanceAdapter(Adapter):
+    company = "bytedance"
+    list_url = "https://jobs.bytedance.com/campus/position"
+    api_url = "https://jobs.bytedance.com/api/v1/search/job/posts"
+
+    def list_jobs(self, limit: int) -> List[Job]:
+        try:
+            jobs = self._list_jobs_from_api(limit)
+            if jobs:
+                return jobs[:limit]
+        except HttpError:
+            pass
+        links = extract_links_with_playwright(self.list_url, ["/campus/position/", "/detail"], limit)
+        return [self._job_from_url(link) for link in links]
+
+    def fetch_job_html(self, job: Job) -> str:
+        raw = job.raw
+        if raw.get("description") or raw.get("requirement"):
+            return html_document(
+                job.title,
+                {
+                    "职位信息": self._job_info(raw),
+                    "职位描述": raw.get("description"),
+                    "职位要求": raw.get("requirement"),
+                },
+            )
+        rendered = extract_body_with_playwright(
+            job.url,
+            [".jobDetail__RDD3c", ".job-detail", "[class*=jobDetail]", "main"],
+        )
+        if not rendered:
+            raise RuntimeError(f"Unable to render job detail: {job.url}")
+        return rendered
+
+    def _list_jobs_from_api(self, limit: int) -> List[Job]:
+        payload = self.http.get_json(
+            self.api_url,
+            headers={"Referer": self.list_url},
+            params={
+                "keyword": "",
+                "limit": limit,
+                "offset": 0,
+                "portal_type": 6,
+            },
+        )
+        rows = list(_walk_lists(payload))
+        jobs = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            job_id = first_present(item, ["id", "job_id", "job_post_id", "position_id"])
+            title = first_present(item, ["title", "name", "position_name", "job_name"])
+            if not job_id or not title:
+                continue
+            url = f"https://jobs.bytedance.com/campus/position/{job_id}/detail"
+            jobs.append(Job(self.company, job_id, title, url, item))
+        return jobs
+
+    def _job_from_url(self, url: str) -> Job:
+        job_id = url.rstrip("/").split("/")[-2 if url.rstrip("/").endswith("/detail") else -1]
+        return Job(self.company, job_id, job_id, url, {})
+
+    def _job_info(self, raw: Dict[str, Any]) -> str:
+        fields = [
+            first_present(raw, ["city_info", "city", "location", "locations"]),
+            first_present(raw, ["job_category", "category", "function_category"]),
+            first_present(raw, ["recruit_type", "type"]),
+        ]
+        return "\n".join(field for field in fields if field)
+
+
+def _walk_lists(value: Any) -> Iterable[Any]:
+    if isinstance(value, list):
+        for item in value:
+            yield item
+            yield from _walk_lists(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _walk_lists(item)

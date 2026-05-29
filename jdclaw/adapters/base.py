@@ -1,0 +1,20 @@
+from abc import ABC, abstractmethod
+from typing import List
+
+from ..http import HttpClient
+from ..models import Job
+
+
+class Adapter(ABC):
+    company: str
+
+    def __init__(self, http: HttpClient) -> None:
+        self.http = http
+
+    @abstractmethod
+    def list_jobs(self, limit: int) -> List[Job]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def fetch_job_html(self, job: Job) -> str:
+        raise NotImplementedError
