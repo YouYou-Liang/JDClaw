@@ -2,6 +2,7 @@
 .ms-playwright/
 output/
 resume_uploads/
+resume/liangyouyou/
 __pycache__/
 *.py[cod]
 .pytest_cache/
