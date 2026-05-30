@@ -1,7 +1,7 @@
 import json
 import os
 from html.parser import HTMLParser
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from .http import HttpClient, HttpError
 
@@ -39,6 +39,47 @@ class DeepSeekClient:
         self.model = model
         self.http_client = http_client or HttpClient(timeout=120.0)
 
+    def chat(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        max_tokens: int = 4096,
+    ) -> Dict[str, Any]:
+        if not self.api_key:
+            raise DeepSeekError("DEEPSEEK_API_KEY is not set")
+
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "max_tokens": max_tokens,
+        }
+        if response_format is not None:
+            payload["response_format"] = response_format
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        try:
+            return self.http_client.post_json(
+                DEEPSEEK_CHAT_URL,
+                payload,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+            )
+        except HttpError as exc:
+            raise DeepSeekError(str(exc)) from exc
+
+    def chat_message(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        max_tokens: int = 4096,
+    ) -> Dict[str, Any]:
+        return _message(self.chat(messages, tools=tools, response_format=response_format, max_tokens=max_tokens))
+
     def parse_jd(
         self,
         html: str,
@@ -47,36 +88,23 @@ class DeepSeekClient:
         job_id: str = "",
         source_path: str = "content.html",
     ) -> Dict[str, Any]:
-        if not self.api_key:
-            raise DeepSeekError("DEEPSEEK_API_KEY is not set")
-
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": _system_prompt()},
-                {
-                    "role": "user",
-                    "content": _user_prompt(
-                        _html_to_text(html),
-                        company=company,
-                        job_id=job_id,
-                        source_path=source_path,
-                    ),
-                },
-            ],
-            "response_format": {"type": "json_object"},
-            "stream": False,
-            "max_tokens": 4096,
-        }
-        try:
-            response = self.http_client.post_json(
-                DEEPSEEK_CHAT_URL,
-                payload,
-                headers={"Authorization": f"Bearer {self.api_key}"},
-            )
-        except HttpError as exc:
-            raise DeepSeekError(str(exc)) from exc
-
+        payload_messages = [
+            {"role": "system", "content": _system_prompt()},
+            {
+                "role": "user",
+                "content": _user_prompt(
+                    _html_to_text(html),
+                    company=company,
+                    job_id=job_id,
+                    source_path=source_path,
+                ),
+            },
+        ]
+        response = self.chat(
+            payload_messages,
+            response_format={"type": "json_object"},
+            max_tokens=4096,
+        )
         content = _message_content(response)
         if not content:
             raise DeepSeekError("DeepSeek returned empty content")
@@ -96,11 +124,18 @@ def _html_to_text(html: str) -> str:
     return text or html
 
 
-def _message_content(response: Dict[str, Any]) -> str:
+def _message(response: Dict[str, Any]) -> Dict[str, Any]:
     try:
-        return str(response["choices"][0]["message"].get("content") or "")
+        message = response["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
-        raise DeepSeekError("DeepSeek response is missing choices[0].message.content") from exc
+        raise DeepSeekError("DeepSeek response is missing choices[0].message") from exc
+    if not isinstance(message, dict):
+        raise DeepSeekError("DeepSeek response message is not an object")
+    return message
+
+
+def _message_content(response: Dict[str, Any]) -> str:
+    return str(_message(response).get("content") or "")
 
 
 def _system_prompt() -> str:

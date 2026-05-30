@@ -29,6 +29,8 @@ python -m jdclaw parse --output output
 python -m jdclaw parse --output output --company alibaba
 python -m jdclaw parse --path output/alibaba/job-title-123456
 python -m jdclaw web --output output
+python -m jdclaw mcp --output output --uploads resume_uploads
+python -m jdclaw agent --output output --uploads resume_uploads
 ```
 
 Python API:
@@ -61,6 +63,8 @@ Install the web dependencies, then start the local site:
 ```bash
 python -m pip install -e ".[web]"
 python -m jdclaw web --output output
+python -m jdclaw mcp --output output --uploads resume_uploads
+python -m jdclaw agent --output output --uploads resume_uploads
 ```
 
 Open `http://127.0.0.1:5000` to browse parsed JDs, filter by company or category, upload a PDF or Word (.docx) resume, and get DeepSeek-ranked JD matches. Uploaded resumes and match reports are stored in `resume_uploads/`, which is ignored by Git.
@@ -71,6 +75,19 @@ The crawler uses official JSON endpoints when they are available. If an endpoint
 python -m pip install -e ".[browser]"
 python -m playwright install chromium
 ```
+
+## MCP and CLI Agent
+
+Install the agent dependencies, set your DeepSeek key, then start either the MCP server or the interactive CLI agent:
+
+```bash
+python -m pip install -e ".[agent]"
+export DEEPSEEK_API_KEY=...
+python -m jdclaw mcp --output output --uploads resume_uploads
+python -m jdclaw agent --output output --uploads resume_uploads
+```
+
+The MCP server exposes tools for crawling JDs, parsing saved JD HTML, listing and reading parsed JDs, analyzing resumes, matching resumes to filtered jobs, and generating Markdown resume drafts tailored to a target JD. The CLI agent starts the local MCP server over stdio and lets DeepSeek decide which JDClaw tools to call during the conversation.
 
 ## Add a Company
 

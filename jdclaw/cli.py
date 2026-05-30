@@ -74,6 +74,33 @@ def main(argv=None) -> int:
     web_parser.add_argument("--port", type=int, default=5000, help="port to bind")
     web_parser.add_argument("--debug", action="store_true", help="enable Flask debug mode")
 
+
+    mcp_parser = subparsers.add_parser("mcp", help="run the JDClaw MCP server over stdio")
+    mcp_parser.add_argument("--output", default="output", help="output root directory")
+    mcp_parser.add_argument(
+        "--uploads",
+        default="resume_uploads",
+        help="directory for uploaded resumes and match reports",
+    )
+    mcp_parser.add_argument(
+        "--model",
+        default=DEFAULT_DEEPSEEK_MODEL,
+        help=f"DeepSeek model to use, default: {DEFAULT_DEEPSEEK_MODEL}",
+    )
+
+    agent_parser = subparsers.add_parser("agent", help="chat with a DeepSeek-backed JDClaw agent")
+    agent_parser.add_argument("--output", default="output", help="output root directory")
+    agent_parser.add_argument(
+        "--uploads",
+        default="resume_uploads",
+        help="directory for uploaded resumes and match reports",
+    )
+    agent_parser.add_argument(
+        "--model",
+        default=DEFAULT_DEEPSEEK_MODEL,
+        help=f"DeepSeek model to use, default: {DEFAULT_DEEPSEEK_MODEL}",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "crawl":
         if args.incremental and args.since:
@@ -145,4 +172,13 @@ def main(argv=None) -> int:
             debug=args.debug,
         )
         return 0
+    if args.command == "mcp":
+        from .mcp_server import run_mcp
+
+        run_mcp(output_dir=args.output, upload_dir=args.uploads, model=args.model)
+        return 0
+    if args.command == "agent":
+        from .agent import main as agent_main
+
+        return agent_main(["--output", args.output, "--uploads", args.uploads, "--model", args.model])
     return 1

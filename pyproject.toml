@@ -13,9 +13,16 @@ dependencies = []
 [project.optional-dependencies]
 browser = ["playwright>=1.40"]
 web = ["flask>=3", "pypdf>=6"]
+agent = ["mcp>=1", "pypdf>=6"]
 
 [project.scripts]
 jdclaw = "jdclaw.cli:main"
+jdclaw-mcp = "jdclaw.mcp_server:main"
+jdclaw-agent = "jdclaw.agent:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["jdclaw*"]
+exclude = ["output*", "resume_uploads*", "tests*"]
