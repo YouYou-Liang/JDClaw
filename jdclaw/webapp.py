@@ -343,6 +343,7 @@ INDEX_HTML = r"""
     }
     .drop-zone strong { color: var(--text); }
     .drop-zone input { display: none; }
+    .selected-file { color: var(--text); font-size: 12px; margin-top: 8px; min-height: 18px; overflow-wrap: anywhere; }
     .status { color: var(--muted); margin: 8px 0; min-height: 20px; }
     .error { color: #b42318; }
     .score { color: var(--accent-2); font-weight: 800; }
@@ -397,11 +398,12 @@ INDEX_HTML = r"""
     <section class="match">
       <div class="upload-box">
         <h2>简历匹配</h2>
-        <p class="match-note">如果已有筛选，系统会只对筛选后的所有岗位进行匹配，让推荐更贴近你的兴趣。支持提交 PDF 或 Word（.docx）版本。</p>
+        <p class="match-note">如果已有筛选，系统会只对筛选后的所有岗位进行匹配，让推荐更贴近你的兴趣。</p>
         <label id="dropZone" class="drop-zone" for="resume">
           <input id="resume" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
           <span><strong>拖拽简历到这里</strong><br>或点击选择 PDF / Word（.docx）文件</span>
         </label>
+        <div id="selectedFile" class="selected-file"></div>
         <div style="height: 8px"></div>
         <button id="analyze">解析并匹配</button>
         <div id="resumeStatus" class="status"></div>
@@ -569,7 +571,8 @@ INDEX_HTML = r"""
       state.matchItems = [];
       state.matchVisible = 3;
       $('matches').innerHTML = '';
-      setStatus($('resume').files[0] ? `已选择：${$('resume').files[0].name}` : '');
+      $('selectedFile').textContent = $('resume').files[0] ? `已选择：${$('resume').files[0].name}` : '';
+      setStatus('');
     }
 
     $('resume').addEventListener('change', resetResumeState);
