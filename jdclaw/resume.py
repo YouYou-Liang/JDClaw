@@ -2,6 +2,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 from .deepseek import DEEPSEEK_CHAT_URL, DEFAULT_DEEPSEEK_MODEL, DeepSeekError, _message_content
 from .http import HttpClient, HttpError
@@ -12,6 +14,15 @@ RESUME_ANALYSIS_FILENAME = "resume_analysis.json"
 
 
 def extract_resume_text(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        return _extract_pdf_text(path)
+    if suffix == ".docx":
+        return _extract_docx_text(path)
+    raise RuntimeError("only PDF or Word (.docx) resumes are supported")
+
+
+def _extract_pdf_text(path: Path) -> str:
     try:
         from pypdf import PdfReader
     except ImportError as exc:
@@ -21,6 +32,27 @@ def extract_resume_text(path: Path) -> str:
     text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
     if not text:
         raise RuntimeError("PDF text extraction returned empty content")
+    return text
+
+
+def _extract_docx_text(path: Path) -> str:
+    try:
+        with ZipFile(path) as archive:
+            document_xml = archive.read("word/document.xml")
+    except KeyError as exc:
+        raise RuntimeError("Word resume is missing word/document.xml") from exc
+
+    root = ElementTree.fromstring(document_xml)
+    namespaces = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    paragraphs = []
+    for paragraph in root.findall(".//w:p", namespaces):
+        texts = [node.text or "" for node in paragraph.findall(".//w:t", namespaces)]
+        line = "".join(texts).strip()
+        if line:
+            paragraphs.append(line)
+    text = "\n".join(paragraphs).strip()
+    if not text:
+        raise RuntimeError("Word text extraction returned empty content")
     return text
 
 

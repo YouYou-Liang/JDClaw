@@ -165,7 +165,7 @@ def test_matches_api_prefers_inline_resume_analysis_over_run_id(tmp_path, monkey
     assert seen["resume_analysis"]["candidate_profile"]["name"] == "新简历"
 
 
-def test_resume_upload_requires_pdf(tmp_path):
+def test_resume_upload_requires_pdf_or_docx(tmp_path):
     app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
     client = app.test_client()
 
@@ -177,3 +177,25 @@ def test_resume_upload_requires_pdf(tmp_path):
 
     assert response.status_code == 400
     assert "PDF" in response.get_json()["error"]
+    assert "Word" in response.get_json()["error"]
+
+
+def test_resume_upload_accepts_docx(tmp_path, monkeypatch):
+    def fake_analyze_resume_file(path, *, model):
+        assert path.suffix == ".docx"
+        return {"source_resume": path.name, "model": model, "analysis": {"name": "候选人"}}
+
+    monkeypatch.setattr("jdclaw.webapp.analyze_resume_file", fake_analyze_resume_file)
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+
+    response = client.post(
+        "/api/resumes/analyze",
+        data={"resume": (io.BytesIO(b"docx"), "resume.docx")},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["analysis"]["source_resume"] == "resume.docx"
+    assert data["analysis"]["analysis"] == {"name": "候选人"}

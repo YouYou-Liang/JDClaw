@@ -87,11 +87,11 @@ def create_app(
         upload = request.files.get("resume")
         if not upload or not upload.filename:
             return jsonify({"error": "resume file is required"}), 400
-        if not upload.filename.lower().endswith(".pdf"):
-            return jsonify({"error": "only PDF resumes are supported"}), 400
+        if not _is_supported_resume(upload.filename):
+            return jsonify({"error": "only PDF or Word (.docx) resumes are supported"}), 400
 
         run_dir = _new_upload_dir(Path(app.config["JDCLAW_UPLOAD_DIR"]), upload.filename)
-        filename = secure_filename(upload.filename) or "resume.pdf"
+        filename = secure_filename(upload.filename) or "resume" + Path(upload.filename).suffix.lower()
         resume_path = run_dir / filename
         upload.save(resume_path)
         try:
@@ -182,6 +182,10 @@ def _new_upload_dir(root: Path, filename: str) -> Path:
     path = root / run_id
     path.mkdir(parents=True, exist_ok=False)
     return path
+
+
+def _is_supported_resume(filename: str) -> bool:
+    return Path(filename).suffix.lower() in {".pdf", ".docx"}
 
 
 INDEX_HTML = r"""
@@ -320,6 +324,25 @@ INDEX_HTML = r"""
       padding: 12px;
       margin-bottom: 12px;
     }
+    .drop-zone {
+      display: grid;
+      place-items: center;
+      min-height: 112px;
+      border: 1px dashed var(--line);
+      border-radius: 8px;
+      background: #fbfcfd;
+      color: var(--muted);
+      text-align: center;
+      padding: 14px;
+      cursor: pointer;
+    }
+    .drop-zone:hover, .drop-zone.dragging {
+      border-color: var(--accent);
+      background: #f2faf8;
+      color: var(--text);
+    }
+    .drop-zone strong { color: var(--text); }
+    .drop-zone input { display: none; }
     .status { color: var(--muted); margin: 8px 0; min-height: 20px; }
     .error { color: #b42318; }
     .score { color: var(--accent-2); font-weight: 800; }
@@ -353,14 +376,6 @@ INDEX_HTML = r"""
       <select id="employmentType"></select>
       <label for="query">关键词</label>
       <input id="query" placeholder="产品、物流、AI、SQL">
-      <label for="pageSize">每页数量</label>
-      <select id="pageSize">
-        <option>10</option>
-        <option selected>12</option>
-        <option>20</option>
-        <option>50</option>
-      </select>
-      <div style="height: 14px"></div>
       <button id="search">筛选</button>
       <div style="height: 8px"></div>
       <button id="reset" class="secondary">重置</button>
@@ -382,8 +397,11 @@ INDEX_HTML = r"""
     <section class="match">
       <div class="upload-box">
         <h2>简历匹配</h2>
-        <p class="match-note">如果已选择公司、类别、岗位性质或关键词，系统会只对筛选后的所有 JD 进行匹配，让推荐更贴近你的兴趣。</p>
-        <input id="resume" type="file" accept="application/pdf">
+        <p class="match-note">如果已选择公司、类别、岗位性质或关键词，系统会只对筛选后的所有 JD 进行匹配，让推荐更贴近你的兴趣。支持提交 PDF 或 Word（.docx）版本。</p>
+        <label id="dropZone" class="drop-zone" for="resume">
+          <input id="resume" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+          <span><strong>拖拽简历到这里</strong><br>或点击选择 PDF / Word（.docx）文件</span>
+        </label>
         <div style="height: 8px"></div>
         <button id="analyze">解析并匹配</button>
         <div id="resumeStatus" class="status"></div>
@@ -414,7 +432,7 @@ INDEX_HTML = r"""
     async function loadJobs() {
       const params = new URLSearchParams({
         page: state.page,
-        page_size: $('pageSize').value,
+        page_size: state.pageSize,
         company: $('company').value,
         category: $('category').value,
         employment_type: $('employmentType').value,
@@ -442,7 +460,7 @@ INDEX_HTML = r"""
     async function analyzeAndMatch() {
       const file = $('resume').files[0];
       if (!file) {
-        setStatus('请先选择 PDF 简历。', true);
+        setStatus('请先选择 PDF 或 Word（.docx）简历。', true);
         return;
       }
       $('analyze').disabled = true;
@@ -544,15 +562,31 @@ INDEX_HTML = r"""
     });
     $('prev').addEventListener('click', () => { state.page -= 1; loadJobs(); });
     $('next').addEventListener('click', () => { state.page += 1; loadJobs(); });
-    $('pageSize').addEventListener('change', () => { state.page = 1; loadJobs(); });
     $('query').addEventListener('keydown', event => { if (event.key === 'Enter') { state.page = 1; loadJobs(); }});
-    $('resume').addEventListener('change', () => {
+    function resetResumeState() {
       state.runId = null;
       state.resumeAnalysis = null;
       state.matchItems = [];
       state.matchVisible = 3;
       $('matches').innerHTML = '';
       setStatus($('resume').files[0] ? `已选择：${$('resume').files[0].name}` : '');
+    }
+
+    $('resume').addEventListener('change', resetResumeState);
+    $('dropZone').addEventListener('dragover', event => {
+      event.preventDefault();
+      $('dropZone').classList.add('dragging');
+    });
+    $('dropZone').addEventListener('dragleave', () => {
+      $('dropZone').classList.remove('dragging');
+    });
+    $('dropZone').addEventListener('drop', event => {
+      event.preventDefault();
+      $('dropZone').classList.remove('dragging');
+      if (event.dataTransfer.files.length) {
+        $('resume').files = event.dataTransfer.files;
+        resetResumeState();
+      }
     });
     $('analyze').addEventListener('click', analyzeAndMatch);
 
