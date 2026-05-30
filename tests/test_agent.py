@@ -46,3 +46,20 @@ def test_agent_runs_one_tool_call_round():
     answer = asyncio.run(agent.answer(FakeSession(), [], "找算法岗位"))
 
     assert answer == "找到 1 个算法岗位。"
+
+
+class LongAnswerClient:
+    api_key = "test-key"
+
+    def chat_message(self, messages, *, tools, max_tokens):
+        return {"role": "assistant", "content": "简历" * 1000}
+
+
+def test_agent_truncates_long_assistant_history():
+    agent = MCPAgent(client=LongAnswerClient())
+
+    answer = asyncio.run(agent.answer(FakeSession(), [], "输出完整简历"))
+
+    assert len(answer) == 2000
+    assert len(agent.messages[-1]["content"]) < len(answer)
+    assert "已在对话历史中截断" in agent.messages[-1]["content"]

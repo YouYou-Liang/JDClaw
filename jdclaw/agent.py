@@ -14,8 +14,14 @@ SYSTEM_PROMPT = """你是 JDClaw 招聘与简历助手。你可以通过工具�
 1. 用中文简洁回答；
 2. 需要真实数据时优先调用工具，不要编造岗位或简历内容；
 3. 用户要修改简历时，先确认有简历文本/文件和目标 JD；如果上下文里已经有匹配结果或 job_id，可以直接调用 tailor_resume_for_jd；
-4. 工具返回错误时，说明原因和下一步可执行操作。
+4. 工具返回错误时，说明原因和下一步可执行操作；
+5. 针对简历的后续小修改，默认只输出被修改的段落和改动说明；只有用户明确说“完整版本”“完整简历”“全部输出”时，才重新输出整份简历。
 """
+
+
+MAX_HISTORY_MESSAGES = 14
+MAX_ASSISTANT_HISTORY_CHARS = 1200
+MAX_TOOL_RESULT_CHARS = 16000
 
 
 class MCPAgent:
@@ -77,6 +83,7 @@ class MCPAgent:
 
     async def answer(self, session: Any, tools: List[Dict[str, Any]], user_input: str) -> str:
         self.messages.append({"role": "user", "content": user_input})
+        self._trim_history()
         for _ in range(8):
             message = self.client.chat_message(
                 self.messages,
@@ -86,7 +93,8 @@ class MCPAgent:
             tool_calls = message.get("tool_calls") or []
             if not tool_calls:
                 content = str(message.get("content") or "")
-                self.messages.append({"role": "assistant", "content": content})
+                self.messages.append({"role": "assistant", "content": _assistant_history_content(content)})
+                self._trim_history()
                 return content
 
             self.messages.append(_assistant_tool_message(message))
@@ -97,7 +105,7 @@ class MCPAgent:
                 tool_call_id = str(call.get("id") or name)
                 try:
                     result = await session.call_tool(name, arguments=arguments)
-                    content = _tool_result_content(result)
+                    content = _truncate(_tool_result_content(result), MAX_TOOL_RESULT_CHARS)
                 except Exception as exc:
                     content = json.dumps({"error": str(exc)}, ensure_ascii=False)
                 self.messages.append(
@@ -109,6 +117,23 @@ class MCPAgent:
                     }
                 )
         return "工具调用轮次过多，已停止。请把目标拆小后再试。"
+
+    def _trim_history(self) -> None:
+        if len(self.messages) <= MAX_HISTORY_MESSAGES:
+            return
+        system = self.messages[:1]
+        recent = self.messages[-(MAX_HISTORY_MESSAGES - 1):]
+        self.messages = system + recent
+
+
+def _assistant_history_content(content: str) -> str:
+    return _truncate(content, MAX_ASSISTANT_HISTORY_CHARS)
+
+
+def _truncate(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars] + "\n\n[内容过长，已在对话历史中截断；如需完整版本请让用户重新明确要求。]"
 
 
 def _deepseek_tools(mcp_tools: Any) -> List[Dict[str, Any]]:
