@@ -149,6 +149,29 @@ def test_local_shortlist_supports_algorithm_candidates(tmp_path):
     assert shortlist[0]["title"] == "推荐算法工程师实习生"
 
 
+def test_local_shortlist_adds_small_recency_boost(tmp_path):
+    old_dir = tmp_path / "output" / "a" / "旧岗位"
+    new_dir = tmp_path / "output" / "a" / "新岗位"
+    old_dir.mkdir(parents=True)
+    new_dir.mkdir(parents=True)
+    old_dir.joinpath("parsed.json").write_text(
+        '{"title":"电商产品经理","company":"a","summary":"商家体验 数据分析","skills":["SQL"],"posted_at":"2026-04-01T00:00:00+00:00"}',
+        encoding="utf-8",
+    )
+    new_dir.joinpath("parsed.json").write_text(
+        '{"title":"电商产品经理","company":"a","summary":"商家体验 数据分析","skills":["SQL"],"posted_at":"2026-05-01T00:00:00+00:00"}',
+        encoding="utf-8",
+    )
+
+    shortlist = local_shortlist({"skills": ["SQL"]}, load_jobs(str(tmp_path / "output")), limit=2)
+
+    boosts = {item["posted_at"]: item["recency_boost"] for item in shortlist}
+    assert boosts["2026-05-01T00:00:00+00:00"] == 2.0
+    assert boosts["2026-04-01T00:00:00+00:00"] == 1.0
+    assert shortlist[0]["posted_at"] == "2026-05-01T00:00:00+00:00"
+    assert shortlist[0]["local_base_score"] == shortlist[1]["local_base_score"]
+
+
 def test_match_prompt_does_not_assume_product_manager_goal():
     prompt = _match_prompt(
         {"candidate_profile": {"target_roles": ["算法工程师"]}, "skills": ["机器学习"]},
@@ -159,6 +182,7 @@ def test_match_prompt_does_not_assume_product_manager_goal():
     assert "不是产品经理经历" in prompt
     assert "判断候选人的工作经验阶段和大致年限" in prompt
     assert "机械降分" in prompt
+    assert "发布时间更新的岗位小幅加权" in prompt
     assert "产品经理实习目标" not in prompt
 
 

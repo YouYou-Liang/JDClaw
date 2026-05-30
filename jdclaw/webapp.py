@@ -229,7 +229,7 @@ INDEX_HTML = r"""
     h1 { font-size: 20px; margin: 0; letter-spacing: 0; }
     main {
       display: grid;
-      grid-template-columns: 280px minmax(0, 1fr) 380px;
+      grid-template-columns: 260px minmax(520px, 1.25fr) 460px;
       gap: 16px;
       padding: 16px;
     }
@@ -397,7 +397,7 @@ INDEX_HTML = r"""
     <section class="match">
       <div class="upload-box">
         <h2>简历匹配</h2>
-        <p class="match-note">如果已选择公司、类别、岗位性质或关键词，系统会只对筛选后的所有 JD 进行匹配，让推荐更贴近你的兴趣。支持提交 PDF 或 Word（.docx）版本。</p>
+        <p class="match-note">如果已有筛选，系统会只对筛选后的所有岗位进行匹配，让推荐更贴近你的兴趣。支持提交 PDF 或 Word（.docx）版本。</p>
         <label id="dropZone" class="drop-zone" for="resume">
           <input id="resume" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
           <span><strong>拖拽简历到这里</strong><br>或点击选择 PDF / Word（.docx）文件</span>

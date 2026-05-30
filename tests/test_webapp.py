@@ -75,7 +75,7 @@ def test_index_mentions_filtered_resume_matching(tmp_path):
     response = client.get("/")
 
     assert response.status_code == 200
-    assert "筛选后的所有 JD" in response.get_data(as_text=True)
+    assert "筛选后的所有岗位" in response.get_data(as_text=True)
 
 
 def test_matches_api_uses_current_filters(tmp_path, monkeypatch):

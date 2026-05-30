@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from .deepseek import DEEPSEEK_CHAT_URL, DEFAULT_DEEPSEEK_MODEL, DeepSeekError, _message_content
 from .http import HttpClient, HttpError
+from .utils import iso_to_datetime
 
 
 CATEGORIES = [
@@ -45,6 +46,7 @@ class JobRecord:
     location: str
     job_type: str
     employment_type: str
+    posted_at: str
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -64,6 +66,7 @@ class JobRecord:
             "location": self.location,
             "job_type": self.job_type,
             "employment_type": self.employment_type,
+            "posted_at": self.posted_at,
         }
 
 
@@ -126,8 +129,10 @@ def local_shortlist(
     resume_tokens = Counter(_tokens(resume_text.lower()))
     resume_terms = _adaptive_resume_terms(resume_text)
     candidate_years = _candidate_experience_years(resume_text)
+    all_jobs = list(jobs)
+    newest_posted_at = _newest_posted_at(all_jobs)
     shortlist = []
-    for job in jobs:
+    for job in all_jobs:
         text = _job_text(job).lower()
         positive = sum(2 for term in resume_terms if term.lower() in text)
         experience_penalty, experience_fit = _experience_penalty(job, candidate_years)
@@ -135,8 +140,12 @@ def local_shortlist(
         for token, count in resume_tokens.items():
             if len(token) >= 2 and token in text:
                 token_score += min(count, 3) * 0.2
-        score = positive + token_score - experience_penalty
+        base_score = positive + token_score - experience_penalty
+        recency_boost = _recency_boost(job, newest_posted_at)
+        score = base_score + recency_boost
         item = job.as_dict()
+        item["local_base_score"] = round(base_score, 2)
+        item["recency_boost"] = recency_boost
         item["local_score"] = round(score, 2)
         item["experience_penalty"] = experience_penalty
         item["experience_fit"] = experience_fit
@@ -228,6 +237,7 @@ def _job_from_parsed(path: Path, data: Dict[str, Any]) -> JobRecord:
         location=str(data.get("location") or ""),
         job_type=str(data.get("job_type") or ""),
         employment_type=classify_employment_type(data),
+        posted_at=str(data.get("posted_at") or data.get("publish_time") or data.get("published_at") or data.get("updated_at") or ""),
     )
 
 
@@ -361,6 +371,14 @@ def _normalized_best_matches(matches: Any, jobs: List[JobRecord]) -> List[Dict[s
             item["company"] = job.company_label or job.company
             item["title"] = job.title
             item["jd_path"] = job.path
+            item["posted_at"] = job.posted_at
+            recency_boost = _recency_boost(job, _newest_posted_at(jobs))
+            if recency_boost > 0:
+                base_score = _score_value(item.get("score"))
+                if base_score > 0:
+                    item["base_score"] = item.get("score")
+                    item["recency_boost"] = recency_boost
+                    item["score"] = round(min(100.0, base_score + recency_boost), 1)
         item["_score_value"] = _score_value(item.get("score"))
         item["_original_order"] = index
         normalized.append(item)
@@ -370,6 +388,27 @@ def _normalized_best_matches(matches: Any, jobs: List[JobRecord]) -> List[Dict[s
         item.pop("_score_value", None)
         item.pop("_original_order", None)
     return normalized
+
+
+def _newest_posted_at(jobs: Iterable[JobRecord]) -> Optional[datetime]:
+    dates = [parsed for job in jobs if (parsed := iso_to_datetime(job.posted_at)) is not None]
+    return max(dates) if dates else None
+
+
+def _recency_boost(job: JobRecord, newest_posted_at: Optional[datetime]) -> float:
+    posted_at = iso_to_datetime(job.posted_at)
+    if posted_at is None or newest_posted_at is None:
+        return 0.0
+    age_days = max((newest_posted_at - posted_at).total_seconds() / 86400, 0)
+    if age_days <= 3:
+        return 2.0
+    if age_days <= 14:
+        return 1.5
+    if age_days <= 30:
+        return 1.0
+    if age_days <= 90:
+        return 0.5
+    return 0.0
 
 
 def _score_value(value: Any) -> float:
@@ -560,7 +599,8 @@ def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any
 10. 如果候选人经验年限低于 JD 要求，或 JD 包含专家/资深/高级/负责人/Leader/Senior 等高经验信号，必须显著降分，并在 risks 中说明经验差距；
 11. 如果候选人经验年限满足或超过 JD 要求，不要因为 JD 写了 3 年以上、5 年以上或高级/资深而机械降分，应继续看技能、方向和项目证据；
 12. 对经验明显不足的候选人：专家/资深/负责人岗位通常不应超过 45 分，3 年及以上经验岗位通常不应超过 55 分；
-13. 优先推荐与候选人目标方向、核心能力和经验阶段同时匹配的 JD。
+13. 优先推荐与候选人目标方向、核心能力和经验阶段同时匹配的 JD；
+14. 在匹配度接近时，应给发布时间更新的岗位小幅加权，但时间因素不能压过方向、技能和经验匹配度。
 
 输出 schema：
 {json.dumps(schema, ensure_ascii=False, indent=2)}
