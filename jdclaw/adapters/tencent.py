@@ -15,6 +15,7 @@ class TencentAdapter(Adapter):
     company = "tencent"
     list_url = "https://join.qq.com/post.html?pid=1"
     search_url = "https://join.qq.com/api/v1/position/searchPosition"
+    detail_url = "https://join.qq.com/api/v1/jobDetails/getJobDetailsByPostId"
 
     def list_jobs(self, limit: int) -> List[Job]:
         try:
@@ -30,6 +31,20 @@ class TencentAdapter(Adapter):
         rendered = job.raw.get("_detail_html")
         if rendered:
             return rendered
+        raw = job.raw
+        if raw:
+            html = self._html_from_raw(job)
+            if html:
+                return html
+        detail = self._fetch_job_detail(job)
+        if detail:
+            html = self._html_from_raw(replace(job, raw={**raw, **detail}))
+            if html:
+                return html
+        if raw:
+            html = self._html_from_raw(job, require_description=False)
+            if html:
+                return html
         rendered = extract_body_with_playwright(
             job.url,
             [".detail", ".post_detail", "[class*=detail]", "main", "#app"],
@@ -37,25 +52,10 @@ class TencentAdapter(Adapter):
         )
         if rendered:
             return rendered
-        raw = job.raw
         if raw:
-            return html_document(
-                job.title,
-                {
-                    "职位信息": "\n".join(
-                        filter(
-                            None,
-                            [
-                                first_present(raw, ["workCities", "LocationName", "Location"]),
-                                first_present(raw, ["bgs", "BGName"]),
-                                first_present(raw, ["projectName", "recruitLabelName"]),
-                            ],
-                        )
-                    ),
-                    "职位描述": first_present(raw, ["Responsibility", "responsibility", "content"]),
-                    "职位要求": first_present(raw, ["Requirement", "requirement"]),
-                },
-            )
+            html = self._html_from_raw(job, require_description=False)
+            if html:
+                return html
         raise RuntimeError(f"Unable to render job detail: {job.url}")
 
     def hydrate_job(self, job: Job) -> Job:
@@ -116,6 +116,42 @@ class TencentAdapter(Adapter):
         match = re.search(r"(?:postid|id|postId|post_id)=([^&#]+)", url, re.I)
         job_id = match.group(1) if match else url.rstrip("/").split("/")[-1]
         return Job(self.company, job_id, job_id, url, {})
+
+    def _fetch_job_detail(self, job: Job) -> dict:
+        try:
+            payload = self.http.get_json(
+                self.detail_url,
+                params={"postId": job.job_id, "timestamp": int(time.time() * 1000)},
+                headers={"Referer": job.url},
+            )
+        except HttpError:
+            return {}
+        data = payload.get("data")
+        return data if isinstance(data, dict) else {}
+
+    def _html_from_raw(self, job: Job, require_description: bool = True) -> str:
+        raw = job.raw
+        description = first_present(raw, ["Responsibility", "responsibility", "content", "desc"])
+        requirement = first_present(raw, ["Requirement", "requirement", "request"])
+        if require_description and not (description or requirement):
+            return ""
+        return html_document(
+            job.title,
+            {
+                "职位信息": "\n".join(
+                    filter(
+                        None,
+                        [
+                            first_present(raw, ["workCities", "LocationName", "Location", "workCityList"]),
+                            first_present(raw, ["bgs", "BGName", "tidName"]),
+                            first_present(raw, ["projectName", "recruitLabelName"]),
+                        ],
+                    )
+                ),
+                "职位描述": description,
+                "职位要求": requirement,
+            },
+        )
 
 
 def _walk_dicts(value: Any) -> Iterable[dict]:
