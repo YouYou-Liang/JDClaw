@@ -68,9 +68,10 @@ class MCPAgent:
                 await session.initialize()
                 tools = _deepseek_tools((await session.list_tools()).tools)
                 print("JDClaw agent ready. Type exit or quit to stop.")
+                prompt = _make_prompt_session()
                 while True:
                     try:
-                        user_input = input("你> ").strip()
+                        user_input = (await _read_user_input(prompt)).strip()
                     except EOFError:
                         print()
                         break
@@ -134,6 +135,23 @@ def _truncate(text: str, max_chars: int) -> str:
     if len(text) <= max_chars:
         return text
     return text[:max_chars] + "\n\n[内容过长，已在对话历史中截断；如需完整版本请让用户重新明确要求。]"
+
+
+def _make_prompt_session():
+    try:
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.history import InMemoryHistory
+    except ImportError:
+        return None
+
+    return PromptSession(history=InMemoryHistory())
+
+
+async def _read_user_input(prompt_session: Any) -> str:
+    if prompt_session is None:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, lambda: input("你> "))
+    return await prompt_session.prompt_async("你> ")
 
 
 def _deepseek_tools(mcp_tools: Any) -> List[Dict[str, Any]]:
