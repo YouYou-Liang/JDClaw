@@ -3,7 +3,7 @@ import asyncio
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .deepseek import DEFAULT_DEEPSEEK_MODEL, DeepSeekClient
 
@@ -22,6 +22,7 @@ SYSTEM_PROMPT = """你是 JDClaw 招聘与简历助手。你可以通过工具�
 MAX_HISTORY_MESSAGES = 14
 MAX_ASSISTANT_HISTORY_CHARS = 1200
 MAX_TOOL_RESULT_CHARS = 16000
+DEFAULT_MCP_SERVICE_NAME = "JDClaw MCP"
 
 
 class MCPAgent:
@@ -32,11 +33,15 @@ class MCPAgent:
         upload_dir: str = "resume_uploads",
         model: str = DEFAULT_DEEPSEEK_MODEL,
         client: Optional[DeepSeekClient] = None,
+        mcp_service_name: str = DEFAULT_MCP_SERVICE_NAME,
+        mcp_call_notifier: Optional[Callable[[str, str], None]] = None,
     ) -> None:
         self.output_dir = output_dir
         self.upload_dir = upload_dir
         self.model = model
         self.client = client or DeepSeekClient(model=model)
+        self.mcp_service_name = mcp_service_name
+        self.mcp_call_notifier = mcp_call_notifier or _print_mcp_call_notice
         self.messages: List[Dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
 
     async def run_repl(self) -> None:
@@ -104,6 +109,7 @@ class MCPAgent:
                 name = str(function.get("name") or "")
                 arguments = _parse_arguments(function.get("arguments"))
                 tool_call_id = str(call.get("id") or name)
+                self.mcp_call_notifier(self.mcp_service_name, name or "未知工具")
                 try:
                     result = await session.call_tool(name, arguments=arguments)
                     content = _truncate(_tool_result_content(result), MAX_TOOL_RESULT_CHARS)
@@ -129,6 +135,10 @@ class MCPAgent:
 
 def _assistant_history_content(content: str) -> str:
     return _truncate(content, MAX_ASSISTANT_HISTORY_CHARS)
+
+
+def _print_mcp_call_notice(service_name: str, tool_name: str) -> None:
+    print(f"Agent> 调用 MCP 服务：{service_name}，工具：{tool_name}", flush=True)
 
 
 def _truncate(text: str, max_chars: int) -> str:

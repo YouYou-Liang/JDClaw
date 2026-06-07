@@ -48,6 +48,15 @@ def test_agent_runs_one_tool_call_round():
     assert answer == "找到 1 个算法岗位。"
 
 
+def test_agent_announces_mcp_service_before_tool_call(capsys):
+    agent = MCPAgent(client=FakeDeepSeekClient())
+
+    asyncio.run(agent.answer(FakeSession(), [], "找算法岗位"))
+
+    captured = capsys.readouterr()
+    assert "Agent> 调用 MCP 服务：JDClaw MCP，工具：list_jobs" in captured.out
+
+
 class LongAnswerClient:
     api_key = "test-key"
 
