@@ -1,9 +1,10 @@
 import json
+import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
-from .deepseek import DEFAULT_DEEPSEEK_MODEL
+from .deepseek import DEFAULT_DEEPSEEK_MODEL, DeepSeekClient, DeepSeekError
 from .matcher import (
     CATEGORIES,
     EMPLOYMENT_TYPES,
@@ -12,7 +13,7 @@ from .matcher import (
     match_resume_to_jobs,
     paginate,
 )
-from .resume import analyze_resume_file, save_resume_analysis
+from .resume import analyze_resume_file, extract_resume_text, save_resume_analysis
 from .utils import safe_slug, write_text
 
 
@@ -36,6 +37,10 @@ def create_app(
     @app.get("/")
     def index():
         return render_template_string(INDEX_HTML)
+
+    @app.get("/agent")
+    def agent_page():
+        return render_template_string(AGENT_HTML)
 
     @app.get("/jobs/<job_id>")
     def job_page(job_id: str):
@@ -106,6 +111,85 @@ def create_app(
                 "analysis": analysis,
             }
         )
+
+    @app.post("/api/agent/resume")
+    def agent_resume_upload():
+        upload = request.files.get("resume")
+        if not upload or not upload.filename:
+            return jsonify({"error": "resume file is required"}), 400
+        if not _is_supported_resume(upload.filename):
+            return jsonify({"error": "only PDF or Word (.docx) resumes are supported"}), 400
+
+        session_dir = _agent_session_dir(Path(app.config["JDCLAW_UPLOAD_DIR"]), request.form.get("session_id"))
+        filename = secure_filename(upload.filename) or "resume" + Path(upload.filename).suffix.lower()
+        resume_path = session_dir / filename
+        upload.save(resume_path)
+        try:
+            resume_text = extract_resume_text(resume_path)
+        except Exception as exc:
+            return jsonify({"error": str(exc), "session_id": session_dir.name}), 500
+        write_text(session_dir / "resume_text.txt", resume_text + "\n")
+        _write_agent_context(session_dir, {"resume": {"filename": filename, "path": str(resume_path)}})
+        return jsonify({"session_id": session_dir.name, "filename": filename, "chars": len(resume_text)})
+
+    @app.post("/api/agent/experiences")
+    def agent_experience_upload():
+        uploads = request.files.getlist("experiences")
+        uploads = [item for item in uploads if item and item.filename]
+        if not uploads:
+            return jsonify({"error": "at least one experience file is required"}), 400
+        for upload in uploads:
+            if not _is_supported_resume(upload.filename):
+                return jsonify({"error": "only PDF or Word (.docx) experience files are supported"}), 400
+
+        session_dir = _agent_session_dir(Path(app.config["JDCLAW_UPLOAD_DIR"]), request.form.get("session_id"))
+        experience_dir = session_dir / "experiences"
+        experience_dir.mkdir(parents=True, exist_ok=True)
+        saved = []
+        combined = []
+        for upload in uploads:
+            filename = secure_filename(upload.filename) or "experience" + Path(upload.filename).suffix.lower()
+            target = _unique_path(experience_dir / filename)
+            upload.save(target)
+            try:
+                text = extract_resume_text(target)
+            except Exception as exc:
+                return jsonify({"error": f"{target.name}: {exc}", "session_id": session_dir.name}), 500
+            saved.append({"filename": target.name, "path": str(target), "chars": len(text)})
+            combined.append(f"## {target.name}\n{text}")
+        existing = _read_text_if_exists(session_dir / "experience_text.txt")
+        separator = "\n\n" if existing.strip() else ""
+        write_text(session_dir / "experience_text.txt", existing + separator + "\n\n".join(combined) + "\n")
+        _write_agent_context(session_dir, {"experiences": saved}, append_experiences=True)
+        return jsonify({"session_id": session_dir.name, "files": saved})
+
+    @app.post("/api/agent/chat")
+    def agent_chat():
+        data: Dict[str, Any] = request.get_json(silent=True) or {}
+        message = str(data.get("message") or "").strip()
+        if not message:
+            return jsonify({"error": "message is required"}), 400
+        session_id = str(data.get("session_id") or "").strip()
+        if not session_id:
+            return jsonify({"error": "session_id is required after uploading resume or experience files"}), 400
+        session_dir = _agent_session_dir(Path(app.config["JDCLAW_UPLOAD_DIR"]), session_id, create=False)
+        if not session_dir.exists():
+            return jsonify({"error": "agent session not found"}), 404
+        resume_text = _read_text_if_exists(session_dir / "resume_text.txt")
+        experience_text = _read_text_if_exists(session_dir / "experience_text.txt")
+        if not resume_text.strip():
+            return jsonify({"error": "please upload a resume before chatting with the agent"}), 400
+
+        history_path = session_dir / "chat_history.json"
+        history = _read_json_list(history_path)
+        messages = _agent_chat_messages(resume_text=resume_text, experience_text=experience_text, history=history, user_message=message)
+        try:
+            answer = str(DeepSeekClient(model=app.config["JDCLAW_MODEL"]).chat_message(messages, max_tokens=8192).get("content") or "")
+        except DeepSeekError as exc:
+            return jsonify({"error": str(exc)}), 500
+        history.extend([{"role": "user", "content": message}, {"role": "assistant", "content": answer}])
+        write_text(history_path, json.dumps(history[-20:], ensure_ascii=False, indent=2) + "\n")
+        return jsonify({"session_id": session_dir.name, "answer": answer})
 
     @app.post("/api/matches")
     def matches():
@@ -184,6 +268,86 @@ def _new_upload_dir(root: Path, filename: str) -> Path:
     return path
 
 
+def _agent_session_dir(root: Path, session_id: Any = "", *, create: bool = True) -> Path:
+    root = root / "agent_sessions"
+    raw = str(session_id or "").strip()
+    name = safe_slug(raw, fallback="", max_len=80) if raw else ""
+    if not name:
+        name = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
+    path = root / name
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _unique_path(path: Path) -> Path:
+    if not path.exists():
+        return path
+    for index in range(2, 1000):
+        candidate = path.with_name(f"{path.stem}-{index}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+    raise RuntimeError(f"too many files named like {path.name}")
+
+
+def _read_text_if_exists(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def _read_json_list(path: Path) -> List[Dict[str, Any]]:
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _write_agent_context(session_dir: Path, update: Dict[str, Any], *, append_experiences: bool = False) -> None:
+    path = session_dir / "context.json"
+    context: Dict[str, Any] = {}
+    if path.exists():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                context = loaded
+        except json.JSONDecodeError:
+            context = {}
+    context["session_id"] = session_dir.name
+    context["updated_at"] = datetime.now().isoformat()
+    if append_experiences:
+        if not isinstance(context.get("experiences"), list):
+            context["experiences"] = []
+        context["experiences"].extend(update.get("experiences", []))
+    for key, value in update.items():
+        if key != "experiences" or not append_experiences:
+            context[key] = value
+    write_text(path, json.dumps(context, ensure_ascii=False, indent=2) + "\n")
+
+
+def _agent_chat_messages(*, resume_text: str, experience_text: str, history: List[Dict[str, Any]], user_message: str) -> List[Dict[str, Any]]:
+    system = (
+        "你是 JDClaw 简历修改 agent。只能基于用户上传的简历和个人经历/面试记录提出修改，"
+        "不要编造不存在的公司、项目、指标或经历。用户要求修改简历时，优先输出可直接替换的中文简历段落或完整 Markdown 简历；"
+        "如果缺少目标岗位、方向或证据，请先指出缺口并给出可执行问题。"
+    )
+    context = f"""已上传简历文本：
+{resume_text[:24000]}
+
+已上传个人经历/面试记录：
+{experience_text[:24000] if experience_text.strip() else "（暂无）"}
+"""
+    kept_history = [item for item in history[-12:] if item.get("role") in {"user", "assistant"}]
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": context},
+        {"role": "assistant", "content": "我会基于这些材料帮助你修改简历。"},
+        *kept_history,
+        {"role": "user", "content": user_message},
+    ]
+
+
 def _is_supported_resume(filename: str) -> bool:
     return Path(filename).suffix.lower() in {".pdf", ".docx"}
 
@@ -227,6 +391,19 @@ INDEX_HTML = r"""
       z-index: 5;
     }
     h1 { font-size: 20px; margin: 0; letter-spacing: 0; }
+    .header-actions { display: flex; align-items: center; gap: 12px; }
+    .agent-button {
+      display: inline-grid;
+      place-items: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #fff;
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 12px;
+    }
     main {
       display: grid;
       grid-template-columns: 260px minmax(520px, 1.25fr) 460px;
@@ -357,6 +534,7 @@ INDEX_HTML = r"""
     }
     @media (max-width: 760px) {
       header { height: auto; align-items: flex-start; gap: 8px; padding: 12px; flex-direction: column; }
+      .header-actions { width: 100%; justify-content: space-between; }
       main { grid-template-columns: 1fr; padding: 12px; }
       aside { height: auto; position: static; }
     }
@@ -365,7 +543,10 @@ INDEX_HTML = r"""
 <body>
   <header>
     <h1>JDClaw</h1>
-    <div id="meta" class="meta">加载中...</div>
+    <div class="header-actions">
+      <a class="agent-button" href="/agent" aria-label="打开 Agent 对话">AI</a>
+      <div id="meta" class="meta">加载中...</div>
+    </div>
   </header>
   <main>
     <aside>
@@ -595,6 +776,221 @@ INDEX_HTML = r"""
 
     loadMeta().then(loadJobs).catch(error => {
       $('meta').textContent = error.message;
+    });
+  </script>
+</body>
+</html>
+"""
+
+
+AGENT_HTML = r"""
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JDClaw Agent</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --text: #1d2433;
+      --muted: #667085;
+      --line: #d9dee7;
+      --accent: #176f6b;
+      --accent-2: #d64f2a;
+      --soft: #edf3f2;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    header { height: 64px; display: flex; align-items: center; justify-content: space-between; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
+    a { color: var(--accent); text-decoration: none; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: 0; }
+    main { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; padding: 16px; height: calc(100vh - 64px); min-height: 620px; }
+    aside, section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+    aside { padding: 16px; overflow: auto; }
+    section { display: grid; grid-template-rows: 1fr auto; overflow: hidden; }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    label { display: block; color: var(--muted); font-size: 12px; margin: 14px 0 6px; }
+    input, textarea, button { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); font: inherit; }
+    input { height: 36px; padding: 0 10px; }
+    textarea { min-height: 72px; resize: vertical; padding: 10px; }
+    button { height: 38px; padding: 0 12px; cursor: pointer; background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 700; }
+    button.secondary { background: #fff; color: var(--accent); }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    .upload-box { border: 1px dashed var(--line); border-radius: 8px; padding: 12px; margin-bottom: 14px; background: #fbfcfd; }
+    .upload-box input { border: 0; padding: 0; height: auto; background: transparent; }
+    .status { min-height: 20px; margin-top: 8px; color: var(--muted); overflow-wrap: anywhere; }
+    .error { color: #b42318; }
+    .file-list { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .chat-log { padding: 16px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+    .message { max-width: min(760px, 92%); border: 1px solid var(--line); border-radius: 8px; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .message.user { align-self: flex-end; background: var(--soft); border-color: #c7d8d5; }
+    .message.agent { align-self: flex-start; background: #fff; }
+    .composer { border-top: 1px solid var(--line); padding: 12px; display: grid; grid-template-columns: 1fr 120px; gap: 10px; background: var(--panel); }
+    .composer textarea { min-height: 52px; max-height: 160px; }
+    .quick-actions { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 10px; }
+    .meta { color: var(--muted); font-size: 12px; }
+    @media (max-width: 820px) {
+      header { height: auto; align-items: flex-start; gap: 8px; padding: 12px; flex-direction: column; }
+      main { grid-template-columns: 1fr; height: auto; min-height: 0; padding: 12px; }
+      section { min-height: 620px; }
+      .composer { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="/">返回首页</a>
+    <h1>JDClaw Agent</h1>
+    <span class="meta" id="sessionMeta">未创建会话</span>
+  </header>
+  <main>
+    <aside>
+      <div class="upload-box">
+        <h2>简历</h2>
+        <input id="resumeFile" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+        <div style="height: 8px"></div>
+        <button id="uploadResume">上传简历</button>
+        <div id="resumeStatus" class="status"></div>
+      </div>
+      <div class="upload-box">
+        <h2>个人经历</h2>
+        <input id="experienceFiles" type="file" multiple accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+        <div style="height: 8px"></div>
+        <button id="uploadExperiences">上传面试记录/经历</button>
+        <ul id="experienceList" class="file-list"></ul>
+        <div id="experienceStatus" class="status"></div>
+      </div>
+      <div class="quick-actions">
+        <button class="secondary" data-prompt="请基于我的简历和个人经历，指出最应该修改的 5 个地方。">诊断简历</button>
+        <button class="secondary" data-prompt="请把我的项目经历改写成更适合互联网岗位的简历表达，要求保留真实证据。">改写项目经历</button>
+        <button class="secondary" data-prompt="请输出一版完整 Markdown 简历修改稿，并说明哪些内容来自个人经历记录。">生成完整版本</button>
+      </div>
+    </aside>
+    <section>
+      <div id="chatLog" class="chat-log">
+        <div class="message agent">上传简历后，可以继续上传多份面试记录或个人经历文件，然后告诉我你想投递的岗位方向或希望修改的简历部分。</div>
+      </div>
+      <div class="composer">
+        <textarea id="message" placeholder="例如：帮我把这份简历改成 AI 产品经理方向，重点补强项目成果"></textarea>
+        <button id="send">发送</button>
+      </div>
+    </section>
+  </main>
+  <script>
+    const state = { sessionId: localStorage.getItem('jdclaw_agent_session') || '' };
+    const $ = (id) => document.getElementById(id);
+
+    function setSession(id) {
+      if (!id) return;
+      state.sessionId = id;
+      localStorage.setItem('jdclaw_agent_session', id);
+      $('sessionMeta').textContent = `会话 ${id}`;
+    }
+    setSession(state.sessionId);
+
+    async function api(path, options) {
+      const response = await fetch(path, options);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || '请求失败');
+      return data;
+    }
+
+    async function uploadResume() {
+      const file = $('resumeFile').files[0];
+      if (!file) return setStatus('resumeStatus', '请选择 PDF 或 Word（.docx）简历。', true);
+      $('uploadResume').disabled = true;
+      try {
+        setStatus('resumeStatus', '正在上传并提取文本...');
+        const form = new FormData();
+        form.append('resume', file);
+        if (state.sessionId) form.append('session_id', state.sessionId);
+        const data = await api('/api/agent/resume', { method: 'POST', body: form });
+        setSession(data.session_id);
+        setStatus('resumeStatus', `已上传 ${data.filename}，提取 ${data.chars} 字。`);
+      } catch (error) {
+        setStatus('resumeStatus', error.message, true);
+      } finally {
+        $('uploadResume').disabled = false;
+      }
+    }
+
+    async function uploadExperiences() {
+      const files = [...$('experienceFiles').files];
+      if (!files.length) return setStatus('experienceStatus', '请选择至少一个 PDF 或 Word（.docx）文件。', true);
+      $('uploadExperiences').disabled = true;
+      try {
+        setStatus('experienceStatus', '正在上传并提取经历文本...');
+        const form = new FormData();
+        files.forEach(file => form.append('experiences', file));
+        if (state.sessionId) form.append('session_id', state.sessionId);
+        const data = await api('/api/agent/experiences', { method: 'POST', body: form });
+        setSession(data.session_id);
+        $('experienceList').innerHTML += data.files.map(file => `<li>${escapeHtml(file.filename)} · ${file.chars} 字</li>`).join('');
+        setStatus('experienceStatus', `已上传 ${data.files.length} 个文件。`);
+      } catch (error) {
+        setStatus('experienceStatus', error.message, true);
+      } finally {
+        $('uploadExperiences').disabled = false;
+      }
+    }
+
+    async function sendMessage() {
+      const message = $('message').value.trim();
+      if (!message) return;
+      if (!state.sessionId) {
+        addMessage('agent', '请先上传简历，再开始对话。');
+        return;
+      }
+      $('message').value = '';
+      addMessage('user', message);
+      $('send').disabled = true;
+      const waiting = addMessage('agent', '正在生成...');
+      try {
+        const data = await api('/api/agent/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: state.sessionId, message })
+        });
+        waiting.textContent = data.answer || '没有返回内容。';
+      } catch (error) {
+        waiting.textContent = error.message;
+        waiting.classList.add('error');
+      } finally {
+        $('send').disabled = false;
+      }
+    }
+
+    function addMessage(role, text) {
+      const node = document.createElement('div');
+      node.className = `message ${role}`;
+      node.textContent = text;
+      $('chatLog').appendChild(node);
+      $('chatLog').scrollTop = $('chatLog').scrollHeight;
+      return node;
+    }
+
+    function setStatus(id, message, isError) {
+      $(id).textContent = message || '';
+      $(id).className = 'status' + (isError ? ' error' : '');
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    $('uploadResume').addEventListener('click', uploadResume);
+    $('uploadExperiences').addEventListener('click', uploadExperiences);
+    $('send').addEventListener('click', sendMessage);
+    $('message').addEventListener('keydown', event => {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) sendMessage();
+    });
+    document.querySelectorAll('[data-prompt]').forEach(button => {
+      button.addEventListener('click', () => {
+        $('message').value = button.dataset.prompt;
+        $('message').focus();
+      });
     });
   </script>
 </body>

@@ -202,3 +202,101 @@ def test_resume_upload_accepts_docx(tmp_path, monkeypatch):
     data = response.get_json()
     assert data["analysis"]["source_resume"] == "resume.docx"
     assert data["analysis"]["analysis"] == {"name": "候选人"}
+
+
+def test_index_links_to_agent_page(tmp_path):
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert 'href="/agent"' in html
+    assert "打开 Agent 对话" in html
+
+
+def test_agent_page_has_resume_and_experience_uploads(tmp_path):
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+
+    response = client.get("/agent")
+
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert "resumeFile" in html
+    assert "experienceFiles" in html
+    assert "/api/agent/chat" in html
+
+
+def test_agent_uploads_resume_and_multiple_experience_files(tmp_path, monkeypatch):
+    def fake_extract_resume_text(path):
+        return f"文本:{path.name}"
+
+    monkeypatch.setattr("jdclaw.webapp.extract_resume_text", fake_extract_resume_text)
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+
+    resume_response = client.post(
+        "/api/agent/resume",
+        data={"resume": (io.BytesIO(b"docx"), "resume.docx")},
+        content_type="multipart/form-data",
+    )
+    assert resume_response.status_code == 200
+    session_id = resume_response.get_json()["session_id"]
+
+    experience_response = client.post(
+        "/api/agent/experiences",
+        data={
+            "session_id": session_id,
+            "experiences": [
+                (io.BytesIO(b"one"), "interview-1.docx"),
+                (io.BytesIO(b"two"), "interview-2.pdf"),
+            ],
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert experience_response.status_code == 200
+    data = experience_response.get_json()
+    assert data["session_id"] == session_id
+    assert [item["filename"] for item in data["files"]] == ["interview-1.docx", "interview-2.pdf"]
+    session_dir = tmp_path / "uploads" / "agent_sessions" / session_id
+    assert "文本:resume.docx" in (session_dir / "resume_text.txt").read_text(encoding="utf-8")
+    experience_text = (session_dir / "experience_text.txt").read_text(encoding="utf-8")
+    assert "文本:interview-1.docx" in experience_text
+    assert "文本:interview-2.pdf" in experience_text
+
+
+def test_agent_chat_uses_uploaded_resume_and_experiences(tmp_path, monkeypatch):
+    session_dir = tmp_path / "uploads" / "agent_sessions" / "session-1"
+    session_dir.mkdir(parents=True)
+    (session_dir / "resume_text.txt").write_text("原简历：推荐系统项目", encoding="utf-8")
+    (session_dir / "experience_text.txt").write_text("面试记录：AB 实验提升转化", encoding="utf-8")
+    seen = {}
+
+    class FakeDeepSeekClient:
+        def __init__(self, *, model):
+            seen["model"] = model
+
+        def chat_message(self, messages, *, max_tokens):
+            seen["messages"] = messages
+            seen["max_tokens"] = max_tokens
+            return {"content": "改写后的简历段落"}
+
+    monkeypatch.setattr("jdclaw.webapp.DeepSeekClient", FakeDeepSeekClient)
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"), model="test-model")
+    client = app.test_client()
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"session_id": "session-1", "message": "帮我修改项目经历"},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["answer"] == "改写后的简历段落"
+    context = seen["messages"][1]["content"]
+    assert "原简历：推荐系统项目" in context
+    assert "面试记录：AB 实验提升转化" in context
+    assert seen["messages"][-1]["content"] == "帮我修改项目经历"
+    assert (session_dir / "chat_history.json").exists()
