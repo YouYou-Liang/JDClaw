@@ -4,7 +4,7 @@ import pytest
 
 flask = pytest.importorskip("flask")
 
-from jdclaw.webapp import create_app
+from jdclaw.webapp import create_app, _agent_mcp_messages
 
 
 def test_jobs_api_paginates_and_filters(tmp_path):
@@ -224,8 +224,16 @@ def test_agent_page_has_resume_and_experience_uploads(tmp_path):
 
     assert response.status_code == 200
     html = response.get_data(as_text=True)
+    assert "上传简历" in html
+    assert "上传其他个人材料" in html
+    assert "hidden-file-input" in html
     assert "resumeFile" in html
     assert "experienceFiles" in html
+    assert "confirmResume" in html
+    assert "cancelResume" in html
+    assert "confirmExperiences" in html
+    assert "cancelExperiences" in html
+    assert "上传面试记录/经历" not in html
     assert "/api/agent/chat" in html
 
 
@@ -268,23 +276,38 @@ def test_agent_uploads_resume_and_multiple_experience_files(tmp_path, monkeypatc
     assert "文本:interview-2.pdf" in experience_text
 
 
-def test_agent_chat_uses_uploaded_resume_and_experiences(tmp_path, monkeypatch):
+def test_agent_mcp_messages_keep_uploaded_materials_as_session_memory():
+    messages = _agent_mcp_messages(
+        resume_text="原简历：B端产品后台项目",
+        experience_text="面试记录：负责需求分析和AB实验",
+        history=[],
+    )
+
+    system = messages[0]["content"]
+    context = messages[1]["content"]
+    assert "本次会话记忆" in context
+    assert "简历状态：已上传并成功提取文本" in context
+    assert "面试记录/个人经历状态：已上传并成功提取文本" in context
+    assert "原简历：B端产品后台项目" in context
+    assert "面试记录：负责需求分析和AB实验" in context
+    assert "不要说系统中没有找到" in system
+    assert "必须直接基于本次会话记忆回答" in system
+    assert "作为 resume_text 或 resume_analysis 参数显式传入" in system
+    assert "不要要求用户重新粘贴简历" in system
+
+
+def test_agent_chat_uses_mcp_with_uploaded_resume_and_experiences(tmp_path, monkeypatch):
     session_dir = tmp_path / "uploads" / "agent_sessions" / "session-1"
     session_dir.mkdir(parents=True)
     (session_dir / "resume_text.txt").write_text("原简历：推荐系统项目", encoding="utf-8")
     (session_dir / "experience_text.txt").write_text("面试记录：AB 实验提升转化", encoding="utf-8")
     seen = {}
 
-    class FakeDeepSeekClient:
-        def __init__(self, *, model):
-            seen["model"] = model
+    async def fake_agent_chat_with_mcp(**kwargs):
+        seen.update(kwargs)
+        return {"answer": "改写后的简历段落", "mcp_calls": [{"service": "JDClaw MCP", "tool": "list_jobs"}]}
 
-        def chat_message(self, messages, *, max_tokens):
-            seen["messages"] = messages
-            seen["max_tokens"] = max_tokens
-            return {"content": "改写后的简历段落"}
-
-    monkeypatch.setattr("jdclaw.webapp.DeepSeekClient", FakeDeepSeekClient)
+    monkeypatch.setattr("jdclaw.webapp._agent_chat_with_mcp", fake_agent_chat_with_mcp)
     app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"), model="test-model")
     client = app.test_client()
 
@@ -294,9 +317,11 @@ def test_agent_chat_uses_uploaded_resume_and_experiences(tmp_path, monkeypatch):
     )
 
     assert response.status_code == 200
-    assert response.get_json()["answer"] == "改写后的简历段落"
-    context = seen["messages"][1]["content"]
-    assert "原简历：推荐系统项目" in context
-    assert "面试记录：AB 实验提升转化" in context
-    assert seen["messages"][-1]["content"] == "帮我修改项目经历"
+    data = response.get_json()
+    assert data["answer"] == "改写后的简历段落"
+    assert data["mcp_calls"] == [{"service": "JDClaw MCP", "tool": "list_jobs"}]
+    assert seen["resume_text"] == "原简历：推荐系统项目"
+    assert seen["experience_text"] == "面试记录：AB 实验提升转化"
+    assert seen["user_message"] == "帮我修改项目经历"
+    assert seen["model"] == "test-model"
     assert (session_dir / "chat_history.json").exists()

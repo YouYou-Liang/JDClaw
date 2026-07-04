@@ -8,20 +8,32 @@ from typing import Any, Callable, Dict, List, Optional
 from .deepseek import DEFAULT_DEEPSEEK_MODEL, DeepSeekClient
 
 
-SYSTEM_PROMPT = """你是 JDClaw 招聘与简历助手。你可以通过工具抓取、解析、筛选 JD，分析简历，匹配岗位，并针对具体 JD 生成 Markdown 简历修改稿。
+SYSTEM_PROMPT = """你是 JDClaw 招聘与简历助手。你可以通过 MCP 工具抓取、解析、筛选和读取真实 JD，分析简历，匹配岗位，并针对具体 JD 生成 Markdown 简历修改稿。
+
+可用 MCP 工具职责：
+- crawl_jobs：从支持的公司招聘站点抓取 JD HTML；
+- parse_jobs：把已抓取的 JD HTML 解析为结构化 parsed.json；
+- list_jobs：按公司、类别、用工类型、关键词筛选已解析 JD；
+- get_job：读取一个具体岗位的完整 JD；
+- analyze_resume_text / analyze_resume_file：分析简历；
+- match_resume：把简历与 JD 列表匹配；
+- tailor_resume_for_jd：基于目标 JD 生成简历修改稿。
 
 回答规则：
 1. 用中文简洁回答；
-2. 需要真实数据时优先调用工具，不要编造岗位或简历内容；
-3. 用户要修改简历时，先确认有简历文本/文件和目标 JD；如果上下文里已经有匹配结果或 job_id，可以直接调用 tailor_resume_for_jd；
-4. 工具返回错误时，说明原因和下一步可执行操作；
-5. 针对简历的后续小修改，默认只输出被修改的段落和改动说明；只有用户明确说“完整版本”“完整简历”“全部输出”时，才重新输出整份简历。
+2. 用户询问真实岗位、岗位 JD、JD 列表、岗位匹配、公司招聘信息或“帮我找岗位”时，必须优先调用 MCP 工具；不要直接生成“典型 JD”；
+3. 需要岗位 JD 时，先用 list_jobs 查找；如果用户给了公司/关键词但没有本地结果，可调用 crawl_jobs 抓取，再调用 parse_jobs，最后用 list_jobs/get_job 返回真实 JD；
+4. 已有 job_id、匹配结果或明确目标岗位时，调用 get_job 读取完整 JD；用户要修改简历时，先确认有简历文本/文件和目标 JD，如果上下文里已经有匹配结果或 job_id，可以直接调用 tailor_resume_for_jd；
+5. 不要声称“无法主动访问招聘网站或实时搜索”；如果工具不可用、站点不支持或抓取失败，只说明工具返回的原因和下一步可执行操作；
+6. 工具返回错误时，说明原因和下一步可执行操作；
+7. 针对简历的后续小修改，默认只输出被修改的段落和改动说明；只有用户明确说“完整版本”“完整简历”“全部输出”时，才重新输出整份简历。
 """
 
 
 MAX_HISTORY_MESSAGES = 14
 MAX_ASSISTANT_HISTORY_CHARS = 1200
 MAX_TOOL_RESULT_CHARS = 16000
+MAX_TOOL_CALL_ROUNDS = 12
 DEFAULT_MCP_SERVICE_NAME = "JDClaw MCP"
 
 
@@ -35,6 +47,7 @@ class MCPAgent:
         client: Optional[DeepSeekClient] = None,
         mcp_service_name: str = DEFAULT_MCP_SERVICE_NAME,
         mcp_call_notifier: Optional[Callable[[str, str], None]] = None,
+        pinned_message_count: int = 1,
     ) -> None:
         self.output_dir = output_dir
         self.upload_dir = upload_dir
@@ -42,6 +55,7 @@ class MCPAgent:
         self.client = client or DeepSeekClient(model=model)
         self.mcp_service_name = mcp_service_name
         self.mcp_call_notifier = mcp_call_notifier or _print_mcp_call_notice
+        self.pinned_message_count = max(1, pinned_message_count)
         self.messages: List[Dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
 
     async def run_repl(self) -> None:
@@ -90,7 +104,7 @@ class MCPAgent:
     async def answer(self, session: Any, tools: List[Dict[str, Any]], user_input: str) -> str:
         self.messages.append({"role": "user", "content": user_input})
         self._trim_history()
-        for _ in range(8):
+        for _ in range(MAX_TOOL_CALL_ROUNDS):
             message = self.client.chat_message(
                 self.messages,
                 tools=tools,
@@ -123,14 +137,34 @@ class MCPAgent:
                         "content": content,
                     }
                 )
-        return "工具调用轮次过多，已停止。请把目标拆小后再试。"
+        return self._finalize_after_tool_limit()
+
+    def _finalize_after_tool_limit(self) -> str:
+        self.messages.append(
+            {
+                "role": "user",
+                "content": "工具调用轮次已达到上限。请停止继续调用工具，直接基于上面已经返回的工具结果回答用户原始问题；如果结果不完整，请先输出已经拿到的内容，再简要说明缺口。",
+            }
+        )
+        message = self.client.chat_message(
+            self.messages,
+            tools=[],
+            max_tokens=8192,
+        )
+        content = str(message.get("content") or "")
+        if not content:
+            content = "已达到工具调用轮次上限，但模型没有基于现有工具结果生成回答。请缩小查询范围后重试。"
+        self.messages.append({"role": "assistant", "content": _assistant_history_content(content)})
+        self._trim_history()
+        return content
 
     def _trim_history(self) -> None:
         if len(self.messages) <= MAX_HISTORY_MESSAGES:
             return
-        system = self.messages[:1]
-        recent = self.messages[-(MAX_HISTORY_MESSAGES - 1):]
-        self.messages = system + recent
+        pinned_count = min(self.pinned_message_count, len(self.messages), MAX_HISTORY_MESSAGES - 1)
+        pinned = self.messages[:pinned_count]
+        recent = self.messages[-(MAX_HISTORY_MESSAGES - pinned_count):]
+        self.messages = pinned + recent
 
 
 def _assistant_history_content(content: str) -> str:

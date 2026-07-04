@@ -1,10 +1,14 @@
+import asyncio
 import json
+import os
+import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .deepseek import DEFAULT_DEEPSEEK_MODEL, DeepSeekClient, DeepSeekError
+from .agent import DEFAULT_MCP_SERVICE_NAME, MCPAgent, _deepseek_tools
+from .deepseek import DEFAULT_DEEPSEEK_MODEL
 from .matcher import (
     CATEGORIES,
     EMPLOYMENT_TYPES,
@@ -182,14 +186,24 @@ def create_app(
 
         history_path = session_dir / "chat_history.json"
         history = _read_json_list(history_path)
-        messages = _agent_chat_messages(resume_text=resume_text, experience_text=experience_text, history=history, user_message=message)
         try:
-            answer = str(DeepSeekClient(model=app.config["JDCLAW_MODEL"]).chat_message(messages, max_tokens=8192).get("content") or "")
-        except DeepSeekError as exc:
+            result = asyncio.run(
+                _agent_chat_with_mcp(
+                    output_dir=app.config["JDCLAW_OUTPUT_DIR"],
+                    upload_dir=app.config["JDCLAW_UPLOAD_DIR"],
+                    model=app.config["JDCLAW_MODEL"],
+                    resume_text=resume_text,
+                    experience_text=experience_text,
+                    history=history,
+                    user_message=message,
+                )
+            )
+        except Exception as exc:
             return jsonify({"error": str(exc)}), 500
+        answer = str(result.get("answer") or "")
         history.extend([{"role": "user", "content": message}, {"role": "assistant", "content": answer}])
         write_text(history_path, json.dumps(history[-20:], ensure_ascii=False, indent=2) + "\n")
-        return jsonify({"session_id": session_dir.name, "answer": answer})
+        return jsonify({"session_id": session_dir.name, "answer": answer, "mcp_calls": result.get("mcp_calls", [])})
 
     @app.post("/api/matches")
     def matches():
@@ -326,25 +340,93 @@ def _write_agent_context(session_dir: Path, update: Dict[str, Any], *, append_ex
     write_text(path, json.dumps(context, ensure_ascii=False, indent=2) + "\n")
 
 
-def _agent_chat_messages(*, resume_text: str, experience_text: str, history: List[Dict[str, Any]], user_message: str) -> List[Dict[str, Any]]:
+async def _agent_chat_with_mcp(
+    *,
+    output_dir: str,
+    upload_dir: str,
+    model: str,
+    resume_text: str,
+    experience_text: str,
+    history: List[Dict[str, Any]],
+    user_message: str,
+) -> Dict[str, Any]:
+    try:
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+    except ImportError as exc:
+        raise RuntimeError("MCP support requires: pip install -e '.[agent]'") from exc
+
+    notices: List[Dict[str, str]] = []
+
+    def notify(service_name: str, tool_name: str) -> None:
+        notices.append({"service": service_name, "tool": tool_name})
+
+    server_params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "jdclaw",
+            "mcp",
+            "--output",
+            output_dir,
+            "--uploads",
+            upload_dir,
+            "--model",
+            model,
+        ],
+        env=dict(os.environ),
+    )
+    async with stdio_client(server_params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = _deepseek_tools((await session.list_tools()).tools)
+            agent = MCPAgent(
+                output_dir=output_dir,
+                upload_dir=upload_dir,
+                model=model,
+                mcp_call_notifier=notify,
+                pinned_message_count=3,
+            )
+            agent.messages = _agent_mcp_messages(
+                resume_text=resume_text,
+                experience_text=experience_text,
+                history=history,
+            )
+            answer = await agent.answer(session, tools, user_message)
+            return {"answer": answer, "mcp_calls": notices}
+
+
+def _agent_mcp_messages(*, resume_text: str, experience_text: str, history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    has_resume = bool(resume_text.strip())
+    has_experience = bool(experience_text.strip())
     system = (
-        "你是 JDClaw 简历修改 agent。只能基于用户上传的简历和个人经历/面试记录提出修改，"
-        "不要编造不存在的公司、项目、指标或经历。用户要求修改简历时，优先输出可直接替换的中文简历段落或完整 Markdown 简历；"
+        "你是 JDClaw 简历修改 agent。你可以通过 MCP 工具调用 JDClaw 的全部能力，包括抓取 JD、解析 JD、"
+        "筛选/读取岗位 JD、分析简历、匹配岗位，以及针对具体 JD 生成 Markdown 简历修改稿。"
+        "本次对话已经由后端加载用户上传的简历和面试记录/个人经历，下面的“本次会话记忆”就是已上传材料的可信来源。"
+        "用户询问自己的简历、面试记录、个人经历、上传材料或让你概括/读取这些信息时，必须直接基于本次会话记忆回答；不要调用 MCP 去查找这些上传文件，也不要说系统中没有找到。"
+        "调用 analyze_resume_text、match_resume 或 tailor_resume_for_jd 等简历相关 MCP 工具时，必须把本次会话记忆里的已上传简历文本作为 resume_text 或 resume_analysis 参数显式传入；不要要求用户重新粘贴简历，也不要让 MCP 根据会话、文件名或路径自行查找。"
+        "只有当本次会话记忆明确显示对应材料为空时，才可以说明用户还没有上传该类材料。"
+        "如果用户询问岗位、JD、匹配或目标岗位要求，必须优先调用 MCP 工具获取真实数据；不要声称你无法访问 JDClaw 岗位数据。"
+        "当用户需要岗位或 JD 数据时，你必须调用 JDClaw MCP 服务；不要声称无法主动获取 JD，也不要用典型 JD 代替真实工具结果。"
+        "修改简历时只能基于用户上传的简历、个人经历/面试记录和 MCP 工具返回的 JD 信息，不要编造不存在的公司、项目、指标或经历。"
         "如果缺少目标岗位、方向或证据，请先指出缺口并给出可执行问题。"
     )
-    context = f"""已上传简历文本：
-{resume_text[:24000]}
+    context = f"""本次会话记忆：
+- 简历状态：{"已上传并成功提取文本" if has_resume else "未上传或未成功提取文本"}
+- 面试记录/个人经历状态：{"已上传并成功提取文本" if has_experience else "暂无"}
+
+已上传简历文本：
+{resume_text[:24000] if has_resume else "（暂无）"}
 
 已上传个人经历/面试记录：
-{experience_text[:24000] if experience_text.strip() else "（暂无）"}
+{experience_text[:24000] if has_experience else "（暂无）"}
 """
     kept_history = [item for item in history[-12:] if item.get("role") in {"user", "assistant"}]
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": context},
-        {"role": "assistant", "content": "我会基于这些材料帮助你修改简历。"},
+        {"role": "assistant", "content": "我会基于已上传材料，并在需要 JD 或匹配数据时调用 JDClaw MCP 工具。"},
         *kept_history,
-        {"role": "user", "content": user_message},
     ]
 
 
@@ -819,7 +901,9 @@ AGENT_HTML = r"""
     button.secondary { background: #fff; color: var(--accent); }
     button:disabled { opacity: .55; cursor: not-allowed; }
     .upload-box { border: 1px dashed var(--line); border-radius: 8px; padding: 12px; margin-bottom: 14px; background: #fbfcfd; }
-    .upload-box input { border: 0; padding: 0; height: auto; background: transparent; }
+    .hidden-file-input { display: none; }
+    .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+    .confirm-actions[hidden], .status[hidden] { display: none; }
     .status { min-height: 20px; margin-top: 8px; color: var(--muted); overflow-wrap: anywhere; }
     .error { color: #b42318; }
     .file-list { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -849,16 +933,24 @@ AGENT_HTML = r"""
     <aside>
       <div class="upload-box">
         <h2>简历</h2>
-        <input id="resumeFile" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
-        <div style="height: 8px"></div>
         <button id="uploadResume">上传简历</button>
+        <input id="resumeFile" class="hidden-file-input" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+        <div id="resumePending" class="status" hidden></div>
+        <div id="resumeConfirmActions" class="confirm-actions" hidden>
+          <button id="confirmResume">确认</button>
+          <button id="cancelResume" class="secondary">取消</button>
+        </div>
         <div id="resumeStatus" class="status"></div>
       </div>
       <div class="upload-box">
         <h2>个人经历</h2>
-        <input id="experienceFiles" type="file" multiple accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
-        <div style="height: 8px"></div>
-        <button id="uploadExperiences">上传面试记录/经历</button>
+        <button id="uploadExperiences">上传其他个人材料</button>
+        <input id="experienceFiles" class="hidden-file-input" type="file" multiple accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+        <div id="experiencePending" class="status" hidden></div>
+        <div id="experienceConfirmActions" class="confirm-actions" hidden>
+          <button id="confirmExperiences">确认</button>
+          <button id="cancelExperiences" class="secondary">取消</button>
+        </div>
         <ul id="experienceList" class="file-list"></ul>
         <div id="experienceStatus" class="status"></div>
       </div>
@@ -870,7 +962,7 @@ AGENT_HTML = r"""
     </aside>
     <section>
       <div id="chatLog" class="chat-log">
-        <div class="message agent">上传简历后，可以继续上传多份面试记录或个人经历文件，然后告诉我你想投递的岗位方向或希望修改的简历部分。</div>
+        <div class="message agent">上传简历后，可以继续上传多份其他个人材料，然后告诉我你想投递的岗位方向或希望修改的简历部分。</div>
       </div>
       <div class="composer">
         <textarea id="message" placeholder="例如：帮我把这份简历改成 AI 产品经理方向，重点补强项目成果"></textarea>
@@ -879,7 +971,11 @@ AGENT_HTML = r"""
     </section>
   </main>
   <script>
-    const state = { sessionId: localStorage.getItem('jdclaw_agent_session') || '' };
+    const state = {
+      sessionId: localStorage.getItem('jdclaw_agent_session') || '',
+      pendingResume: null,
+      pendingExperiences: []
+    };
     const $ = (id) => document.getElementById(id);
 
     function setSession(id) {
@@ -897,10 +993,58 @@ AGENT_HTML = r"""
       return data;
     }
 
-    async function uploadResume() {
+    function chooseResume() {
+      $('resumeFile').value = '';
+      $('resumeFile').click();
+    }
+
+    function chooseExperiences() {
+      $('experienceFiles').value = '';
+      $('experienceFiles').click();
+    }
+
+    function stageResume() {
       const file = $('resumeFile').files[0];
+      if (!file) return;
+      state.pendingResume = file;
+      setStatus('resumeStatus', '');
+      $('resumePending').textContent = `待上传：${file.name}`;
+      $('resumePending').hidden = false;
+      $('resumeConfirmActions').hidden = false;
+    }
+
+    function stageExperiences() {
+      const files = [...$('experienceFiles').files];
+      if (!files.length) return;
+      state.pendingExperiences = files;
+      setStatus('experienceStatus', '');
+      $('experiencePending').textContent = `待上传：${files.map(file => file.name).join('、')}`;
+      $('experiencePending').hidden = false;
+      $('experienceConfirmActions').hidden = false;
+    }
+
+    function cancelResume() {
+      state.pendingResume = null;
+      $('resumeFile').value = '';
+      $('resumePending').hidden = true;
+      $('resumeConfirmActions').hidden = true;
+      setStatus('resumeStatus', '已取消上传。');
+    }
+
+    function cancelExperiences() {
+      state.pendingExperiences = [];
+      $('experienceFiles').value = '';
+      $('experiencePending').hidden = true;
+      $('experienceConfirmActions').hidden = true;
+      setStatus('experienceStatus', '已取消上传。');
+    }
+
+    async function uploadResume() {
+      const file = state.pendingResume;
       if (!file) return setStatus('resumeStatus', '请选择 PDF 或 Word（.docx）简历。', true);
       $('uploadResume').disabled = true;
+      $('confirmResume').disabled = true;
+      $('cancelResume').disabled = true;
       try {
         setStatus('resumeStatus', '正在上传并提取文本...');
         const form = new FormData();
@@ -909,17 +1053,25 @@ AGENT_HTML = r"""
         const data = await api('/api/agent/resume', { method: 'POST', body: form });
         setSession(data.session_id);
         setStatus('resumeStatus', `已上传 ${data.filename}，提取 ${data.chars} 字。`);
+        state.pendingResume = null;
+        $('resumeFile').value = '';
+        $('resumePending').hidden = true;
+        $('resumeConfirmActions').hidden = true;
       } catch (error) {
         setStatus('resumeStatus', error.message, true);
       } finally {
         $('uploadResume').disabled = false;
+        $('confirmResume').disabled = false;
+        $('cancelResume').disabled = false;
       }
     }
 
     async function uploadExperiences() {
-      const files = [...$('experienceFiles').files];
+      const files = state.pendingExperiences;
       if (!files.length) return setStatus('experienceStatus', '请选择至少一个 PDF 或 Word（.docx）文件。', true);
       $('uploadExperiences').disabled = true;
+      $('confirmExperiences').disabled = true;
+      $('cancelExperiences').disabled = true;
       try {
         setStatus('experienceStatus', '正在上传并提取经历文本...');
         const form = new FormData();
@@ -929,10 +1081,16 @@ AGENT_HTML = r"""
         setSession(data.session_id);
         $('experienceList').innerHTML += data.files.map(file => `<li>${escapeHtml(file.filename)} · ${file.chars} 字</li>`).join('');
         setStatus('experienceStatus', `已上传 ${data.files.length} 个文件。`);
+        state.pendingExperiences = [];
+        $('experienceFiles').value = '';
+        $('experiencePending').hidden = true;
+        $('experienceConfirmActions').hidden = true;
       } catch (error) {
         setStatus('experienceStatus', error.message, true);
       } finally {
         $('uploadExperiences').disabled = false;
+        $('confirmExperiences').disabled = false;
+        $('cancelExperiences').disabled = false;
       }
     }
 
@@ -954,6 +1112,10 @@ AGENT_HTML = r"""
           body: JSON.stringify({ session_id: state.sessionId, message })
         });
         waiting.textContent = data.answer || '没有返回内容。';
+        if (data.mcp_calls && data.mcp_calls.length) {
+          const calls = data.mcp_calls.map(call => `${call.service} / ${call.tool}`).join('\n');
+          addMessage('agent', `MCP 调用：\n${calls}`);
+        }
       } catch (error) {
         waiting.textContent = error.message;
         waiting.classList.add('error');
@@ -980,8 +1142,14 @@ AGENT_HTML = r"""
       return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
-    $('uploadResume').addEventListener('click', uploadResume);
-    $('uploadExperiences').addEventListener('click', uploadExperiences);
+    $('uploadResume').addEventListener('click', chooseResume);
+    $('uploadExperiences').addEventListener('click', chooseExperiences);
+    $('resumeFile').addEventListener('change', stageResume);
+    $('experienceFiles').addEventListener('change', stageExperiences);
+    $('confirmResume').addEventListener('click', uploadResume);
+    $('cancelResume').addEventListener('click', cancelResume);
+    $('confirmExperiences').addEventListener('click', uploadExperiences);
+    $('cancelExperiences').addEventListener('click', cancelExperiences);
     $('send').addEventListener('click', sendMessage);
     $('message').addEventListener('keydown', event => {
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) sendMessage();
