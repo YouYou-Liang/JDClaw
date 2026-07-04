@@ -475,17 +475,34 @@ INDEX_HTML = r"""
     h1 { font-size: 20px; margin: 0; letter-spacing: 0; }
     .header-actions { display: flex; align-items: center; gap: 12px; }
     .agent-button {
-      display: inline-grid;
-      place-items: center;
-      width: 36px;
-      height: 36px;
-      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-width: 128px;
+      height: 40px;
+      padding: 0 14px;
+      border-radius: 999px;
       background: var(--accent);
       color: #fff;
       text-decoration: none;
       font-weight: 800;
-      font-size: 12px;
+      box-shadow: 0 8px 18px rgba(23, 111, 107, .22);
+      white-space: nowrap;
     }
+    .agent-button::before {
+      content: "AI";
+      display: inline-grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: #fff;
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 900;
+    }
+    .agent-button:hover { background: #125d59; }
     main {
       display: grid;
       grid-template-columns: 260px minmax(520px, 1.25fr) 460px;
@@ -500,7 +517,9 @@ INDEX_HTML = r"""
     }
     aside { padding: 16px; height: calc(100vh - 96px); position: sticky; top: 80px; }
     section { padding: 16px; }
-    label { display: block; color: var(--muted); font-size: 12px; margin: 14px 0 6px; }
+    .filters { display: grid; gap: 10px; }
+    .field { display: grid; gap: 6px; min-width: 0; }
+    label { display: block; color: var(--muted); font-size: 12px; margin: 0; }
     input, select, button {
       width: 100%;
       height: 36px;
@@ -617,6 +636,7 @@ INDEX_HTML = r"""
     @media (max-width: 760px) {
       header { height: auto; align-items: flex-start; gap: 8px; padding: 12px; flex-direction: column; }
       .header-actions { width: 100%; justify-content: space-between; }
+      .agent-button { min-width: 122px; }
       main { grid-template-columns: 1fr; padding: 12px; }
       aside { height: auto; position: static; }
     }
@@ -626,23 +646,32 @@ INDEX_HTML = r"""
   <header>
     <h1>JDClaw</h1>
     <div class="header-actions">
-      <a class="agent-button" href="/agent" aria-label="打开 Agent 对话">AI</a>
+      <a class="agent-button" href="/agent" aria-label="打开简历AI助手">简历AI助手</a>
       <div id="meta" class="meta">加载中...</div>
     </div>
   </header>
   <main>
     <aside>
-      <label for="company">公司</label>
-      <select id="company"></select>
-      <label for="category">岗位类别</label>
-      <select id="category"></select>
-      <label for="employmentType">岗位性质</label>
-      <select id="employmentType"></select>
-      <label for="query">关键词</label>
-      <input id="query" placeholder="产品、物流、AI、SQL">
-      <button id="search">筛选</button>
-      <div style="height: 8px"></div>
-      <button id="reset" class="secondary">重置</button>
+      <div class="filters">
+        <div class="field">
+          <label for="company">公司</label>
+          <select id="company"></select>
+        </div>
+        <div class="field">
+          <label for="category">岗位类别</label>
+          <select id="category"></select>
+        </div>
+        <div class="field">
+          <label for="employmentType">岗位性质</label>
+          <select id="employmentType"></select>
+        </div>
+        <div class="field">
+          <label for="query">关键词</label>
+          <input id="query" placeholder="产品、物流、AI、SQL">
+        </div>
+        <button id="search">筛选</button>
+        <button id="reset" class="secondary">重置</button>
+      </div>
     </aside>
 
     <section>

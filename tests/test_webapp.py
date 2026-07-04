@@ -213,7 +213,8 @@ def test_index_links_to_agent_page(tmp_path):
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     assert 'href="/agent"' in html
-    assert "打开 Agent 对话" in html
+    assert "打开简历AI助手" in html
+    assert "简历AI助手" in html
 
 
 def test_agent_page_has_resume_and_experience_uploads(tmp_path):
