@@ -26,6 +26,10 @@ CATEGORIES = [
 ]
 
 EMPLOYMENT_TYPES = ["实习", "正式"]
+DEFAULT_MATCH_SHORTLIST_LIMIT = 10
+MATCH_RESUME_CHAR_LIMIT = 8000
+MATCH_SHORTLIST_CHAR_LIMIT = 16000
+MATCH_MAX_TOKENS = 4096
 
 
 @dataclass(frozen=True)
@@ -160,7 +164,7 @@ def match_resume_to_jobs(
     jobs: Iterable[JobRecord],
     *,
     model: str = DEFAULT_DEEPSEEK_MODEL,
-    shortlist_limit: int = 25,
+    shortlist_limit: int = DEFAULT_MATCH_SHORTLIST_LIMIT,
     http_client: Optional[HttpClient] = None,
 ) -> Dict[str, Any]:
     from .deepseek import DeepSeekClient
@@ -182,7 +186,7 @@ def match_resume_to_jobs(
         ],
         "response_format": {"type": "json_object"},
         "stream": False,
-        "max_tokens": 8192,
+        "max_tokens": MATCH_MAX_TOKENS,
     }
     try:
         response = (http_client or client.http_client).post_json(
@@ -566,6 +570,50 @@ def _candidate_experience_years(resume_text: str) -> int:
     return 0
 
 
+def _compact_resume_analysis(resume_analysis: Dict[str, Any]) -> Dict[str, Any]:
+    keys = [
+        "candidate_profile",
+        "target_roles",
+        "skills",
+        "core_strengths",
+        "strongest_experiences",
+        "projects",
+        "work_experience",
+        "education",
+        "resume_risks_or_gaps",
+    ]
+    compact = {key: resume_analysis[key] for key in keys if key in resume_analysis}
+    return compact or resume_analysis
+
+
+def _compact_shortlist(shortlist: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    compact = []
+    for item in shortlist:
+        compact.append(
+            {
+                "id": item.get("id", ""),
+                "path": item.get("path", ""),
+                "title": item.get("title", ""),
+                "company": item.get("company_label") or item.get("company", ""),
+                "category": item.get("category", ""),
+                "summary": item.get("summary", ""),
+                "requirements": _truncate_list(item.get("requirements"), 4, 120),
+                "skills": _truncate_list(item.get("skills"), 8, 40),
+                "experience": item.get("experience", ""),
+                "education": item.get("education", ""),
+                "employment_type": item.get("employment_type", ""),
+                "posted_at": item.get("posted_at", ""),
+                "local_score": item.get("local_score", 0),
+                "experience_fit": item.get("experience_fit", ""),
+            }
+        )
+    return compact
+
+
+def _truncate_list(value: Any, limit: int, item_limit: int) -> List[str]:
+    return [str(item)[:item_limit] for item in _string_list(value)[:limit]]
+
+
 def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any]]) -> str:
     schema = {
         "best_matches": [
@@ -584,14 +632,16 @@ def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any
         ],
         "overall_recommendation": "",
     }
-    return f"""请基于候选人的 DeepSeek 简历解析结果，和下面 JD 的 DeepSeek 解析结果，找出最匹配的 JD。
+    compact_resume = _compact_resume_analysis(resume_analysis)
+    compact_shortlist = _compact_shortlist(shortlist)
+    return f"""请基于候选人的简历解析结果和 JD 初筛列表，快速找出最匹配的 JD。
 
 要求：
 1. 只从给定 shortlist 中选择；
 2. 输出严格合法 JSON，不要 markdown；
 3. 用 0-100 分评分；
-4. 排名前 10；
-5. 解释要具体引用简历能力和 JD 要求的对应关系；
+4. 最多返回前 5 个；
+5. 解释保持简短，每个列表最多 3 条；
 6. 必须先根据简历解析结果识别候选人的真实目标方向和能力背景，不要默认候选人想做产品经理；
 7. 如果候选人是算法/研发/数据等技术方向，算法研发岗、工程研发岗、数据岗应按技术能力匹配度正常评分，不得因为“不是产品经理经历”而降分；
 8. 只有当 JD 与候选人的目标方向和核心能力明显不一致时才降分，例如算法候选人匹配纯运营岗、产品候选人匹配纯算法岗；
@@ -606,8 +656,8 @@ def _match_prompt(resume_analysis: Dict[str, Any], shortlist: List[Dict[str, Any
 {json.dumps(schema, ensure_ascii=False, indent=2)}
 
 候选人简历解析：
-{json.dumps(resume_analysis, ensure_ascii=False)[:18000]}
+{json.dumps(compact_resume, ensure_ascii=False)[:MATCH_RESUME_CHAR_LIMIT]}
 
 JD shortlist：
-{json.dumps(shortlist, ensure_ascii=False)[:38000]}
+{json.dumps(compact_shortlist, ensure_ascii=False)[:MATCH_SHORTLIST_CHAR_LIMIT]}
 """
