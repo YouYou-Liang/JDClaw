@@ -28,6 +28,25 @@ def test_jobs_api_paginates_and_filters(tmp_path):
     assert data["items"][0]["employment_type"] == "实习"
 
 
+def test_jobs_api_includes_unparsed_content_html(tmp_path):
+    job_dir = tmp_path / "output" / "alibaba" / "ai产品经理-199907700037"
+    job_dir.mkdir(parents=True)
+    (job_dir / "content.html").write_text(
+        "<!doctype html><html><head><title>AI产品经理</title></head><body><h1>AI产品经理</h1></body></html>",
+        encoding="utf-8",
+    )
+    app = create_app(output_dir=str(tmp_path / "output"), upload_dir=str(tmp_path / "uploads"))
+    client = app.test_client()
+
+    response = client.get("/api/jobs?company=alibaba&q=产品经理")
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["total"] == 1
+    assert data["items"][0]["title"] == "AI产品经理"
+    assert data["items"][0]["category"] == "产品"
+
+
 def test_meta_deduplicates_company_options(tmp_path):
     for company, folder, title in [
         ("bytedance", "bytedance", "产品经理"),

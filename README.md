@@ -43,7 +43,7 @@ parsed_results = parse_output("output")
 ```
 
 Incremental crawls keep their de-duplication state in `output/.jdclaw_state.json`.
-Alibaba campus crawls automatically use the currently published recruitment batch from the official batch endpoint.
+Alibaba campus crawls automatically use the currently published recruitment batch from the official batch endpoint and crawl each current job category. Set `ALIBABA_CAMPUS_CATEGORIES` to a comma-separated list, such as `1`, to crawl specific categories.
 Bytedance campus crawls use the current 2027 campus recruitment project by default. Set `BYTEDANCE_CAMPUS_PROJECT_IDS` to a comma-separated list to crawl specific Bytedance campus projects.
 Tencent does not expose reliable post dates, so `--since` uses the same output/state de-duplication behavior as `--incremental` for Tencent while date-aware companies still filter by publish date.
 

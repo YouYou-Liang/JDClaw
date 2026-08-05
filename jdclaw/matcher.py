@@ -3,6 +3,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -76,12 +77,22 @@ class JobRecord:
 
 def load_jobs(output_dir: str = "output") -> List[JobRecord]:
     jobs = []
+    parsed_dirs = set()
     for path in sorted(Path(output_dir).rglob("parsed.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        parsed_dirs.add(path.parent)
         jobs.append(_job_from_parsed(path, data))
+    for path in sorted(Path(output_dir).rglob("content.html")):
+        if path.parent in parsed_dirs:
+            continue
+        try:
+            html = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        jobs.append(_job_from_content(path, html))
     return jobs
 
 
@@ -245,6 +256,31 @@ def _job_from_parsed(path: Path, data: Dict[str, Any]) -> JobRecord:
     )
 
 
+def _job_from_content(path: Path, html: str) -> JobRecord:
+    title = _html_title(html) or path.parent.name.rsplit("-", 1)[0] or path.parent.name
+    company_key, company_label = normalize_company(path.parent.parent.name, path)
+    data = {"title": title, "company": path.parent.parent.name, "summary": _plain_text(html)[:1000]}
+    return JobRecord(
+        id=_path_id(path),
+        path=str(path),
+        title=title,
+        company=path.parent.parent.name,
+        company_key=company_key,
+        company_label=company_label,
+        category=categorize_job(data),
+        summary=data["summary"],
+        responsibilities=[],
+        requirements=[],
+        skills=[],
+        experience="",
+        education="",
+        location="",
+        job_type="",
+        employment_type=classify_employment_type(data),
+        posted_at="",
+    )
+
+
 def normalize_company(company: str, path: Optional[Path] = None) -> tuple:
     value = (company or "").strip()
     folder = path.parent.parent.name if path is not None and path.parent.parent else ""
@@ -257,6 +293,51 @@ def normalize_company(company: str, path: Optional[Path] = None) -> tuple:
         return "alibaba", "阿里巴巴"
     key = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "-", value.lower()).strip("-") or "unknown"
     return key, value or "未知公司"
+
+
+class _TitleParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.current = ""
+        self.h1_parts: List[str] = []
+        self.title_parts: List[str] = []
+
+    def handle_starttag(self, tag: str, attrs: List[tuple]) -> None:
+        if tag.lower() in {"h1", "title"}:
+            self.current = tag.lower()
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == self.current:
+            self.current = ""
+
+    def handle_data(self, data: str) -> None:
+        if self.current == "h1":
+            self.h1_parts.append(data)
+        elif self.current == "title":
+            self.title_parts.append(data)
+
+
+class _TextParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: List[str] = []
+
+    def handle_data(self, data: str) -> None:
+        text = data.strip()
+        if text:
+            self.parts.append(text)
+
+
+def _html_title(html: str) -> str:
+    parser = _TitleParser()
+    parser.feed(html)
+    return " ".join(parser.h1_parts or parser.title_parts).strip()
+
+
+def _plain_text(html: str) -> str:
+    parser = _TextParser()
+    parser.feed(html)
+    return "\n".join(parser.parts)
 
 
 def categorize_job(data: Dict[str, Any]) -> str:

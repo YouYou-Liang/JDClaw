@@ -1,9 +1,11 @@
+import os
+import time
 from typing import Any, Iterable, List, Optional
 
 from ..browser import extract_body_with_playwright, extract_links_with_playwright
 from ..http import HttpError
 from ..models import Job
-from ..utils import first_present, html_document, timestamp_to_iso
+from ..utils import first_present, html_document, timestamp_to_iso, unique_jobs
 from .base import Adapter
 
 
@@ -15,6 +17,7 @@ class AlibabaAdapter(Adapter):
     detail_url = "https://campus-talent.alibaba.com/position/detail"
     fallback_batch_id = 100000760001
     batch_id = None
+    category_values = None
 
     def list_jobs(self, limit: int) -> List[Job]:
         try:
@@ -56,19 +59,42 @@ class AlibabaAdapter(Adapter):
         self.http.get_text(self.list_url)
         csrf = self.http.cookie_value("XSRF-TOKEN")
         batch_id = self._current_batch_id(csrf)
-        payload = self.http.post_json(
-            self.search_url,
-            {
-                "batchId": batch_id,
-                "pageSize": page_size,
-                "pageIndex": page,
-                "channel": "campus_group_official_site",
-                "language": "zh",
-            },
-            params={"_csrf": csrf},
-            headers={"Referer": self.list_url, "X-Requested-With": "XMLHttpRequest"},
-        )
-        return self._jobs_from_payload(payload)
+        jobs: List[Job] = []
+        for category in self._current_category_values(batch_id, csrf):
+            payload = self._search_positions(batch_id, page, page_size, csrf, category)
+            jobs.extend(self._jobs_from_payload(payload))
+        return list(unique_jobs(jobs))
+
+    def _search_positions(
+        self,
+        batch_id: int,
+        page: int,
+        page_size: int,
+        csrf: Optional[str],
+        category: Optional[str] = None,
+    ) -> Any:
+        request_payload = {
+            "batchId": batch_id,
+            "pageSize": page_size,
+            "pageIndex": page,
+            "channel": "campus_group_official_site",
+            "language": "zh",
+        }
+        if category:
+            request_payload["subCategories"] = category
+        for attempt in range(3):
+            try:
+                return self.http.post_json(
+                    self.search_url,
+                    request_payload,
+                    params={"_csrf": csrf},
+                    headers={"Referer": self.list_url, "X-Requested-With": "XMLHttpRequest"},
+                )
+            except (HttpError, OSError):
+                if attempt == 2:
+                    raise
+                time.sleep(0.5 * (attempt + 1))
+        raise RuntimeError("Unable to fetch Alibaba jobs")
 
     def _current_batch_id(self, csrf: Optional[str]) -> int:
         if self.batch_id:
@@ -88,6 +114,30 @@ class AlibabaAdapter(Adapter):
             return self.fallback_batch_id
         self.batch_id = batch_id
         return batch_id
+
+    def _current_category_values(self, batch_id: int, csrf: Optional[str]) -> List[Optional[str]]:
+        if self.category_values:
+            return list(self.category_values)
+
+        env_values = _env_values("ALIBABA_CAMPUS_CATEGORIES")
+        if env_values:
+            self.category_values = env_values
+            return list(self.category_values)
+
+        try:
+            payload = self.http.post_json(
+                "https://campus-talent.alibaba.com/searchCondition/list",
+                {"batchId": batch_id, "channel": "campus_group_official_site", "language": "zh"},
+                params={"_csrf": csrf},
+                headers={"Referer": self.list_url, "X-Requested-With": "XMLHttpRequest"},
+            )
+        except HttpError:
+            self.category_values = [None]
+            return list(self.category_values)
+
+        values = _category_values(payload)
+        self.category_values = values or [None]
+        return list(self.category_values)
 
     def _jobs_from_payload(self, payload: Any) -> List[Job]:
         jobs = []
@@ -171,3 +221,27 @@ def _select_current_batch_id(payload: Any) -> Optional[int]:
                 except (TypeError, ValueError):
                     continue
     return None
+
+
+def _category_values(payload: Any) -> List[str]:
+    content = payload.get("content") if isinstance(payload, dict) else None
+    if not isinstance(content, dict):
+        return []
+
+    for search_item in content.get("searchItems") or []:
+        if not isinstance(search_item, dict) or search_item.get("type") != "category":
+            continue
+        values = []
+        for item in search_item.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            value = item.get("value")
+            if value is not None and value != "":
+                values.append(str(value))
+        return values
+    return []
+
+
+def _env_values(name: str) -> List[str]:
+    raw = os.environ.get(name, "")
+    return [value.strip() for value in raw.split(",") if value.strip()]

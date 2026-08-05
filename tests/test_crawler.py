@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from jdclaw import crawler
-from jdclaw.adapters.alibaba import _select_current_batch_id
+from jdclaw.adapters.alibaba import AlibabaAdapter, _category_values, _select_current_batch_id
 from jdclaw.adapters.base import Adapter
 from jdclaw.adapters.bytedance import BytedanceAdapter, _campus_project_ids
 from jdclaw.models import Job
@@ -165,6 +165,55 @@ def test_select_current_alibaba_batch_prefers_first_sequence_batch():
     }
 
     assert _select_current_batch_id(payload) == 100000760001
+
+
+def test_alibaba_category_filters_use_subcategories(monkeypatch):
+    class RecordingHttp:
+        def __init__(self):
+            self.requests = []
+
+        def get_text(self, _url):
+            return ""
+
+        def cookie_value(self, _name):
+            return "csrf"
+
+        def post_json(self, url, payload, params=None, headers=None):
+            self.requests.append((url, payload, params, headers))
+            if url.endswith("/searchCondition/listBatch"):
+                return {"content": {"sequence": ["graduate"], "graduate": [{"id": 100000760001}]}}
+            if url.endswith("/searchCondition/list"):
+                return {
+                    "content": {
+                        "searchItems": [
+                            {"type": "category", "items": [{"value": "1"}, {"value": "11"}]}
+                        ]
+                    }
+                }
+            return {"content": {"datas": []}}
+
+    monkeypatch.delenv("ALIBABA_CAMPUS_CATEGORIES", raising=False)
+    http = RecordingHttp()
+
+    AlibabaAdapter(http).list_jobs_page(1, 10)
+
+    search_payloads = [
+        payload for url, payload, _params, _headers in http.requests if url.endswith("/position/search")
+    ]
+    assert [payload["subCategories"] for payload in search_payloads] == ["1", "11"]
+
+
+def test_alibaba_category_values_from_search_conditions():
+    payload = {
+        "content": {
+            "searchItems": [
+                {"type": "workCity", "items": [{"value": "杭州"}]},
+                {"type": "category", "items": [{"label": "产品类", "value": "1"}]},
+            ]
+        }
+    }
+
+    assert _category_values(payload) == ["1"]
 
 
 def test_bytedance_uses_campus_headers_and_optional_project_ids(monkeypatch):
