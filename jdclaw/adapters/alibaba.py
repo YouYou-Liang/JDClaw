@@ -1,4 +1,4 @@
-from typing import Any, Iterable, List
+from typing import Any, Iterable, List, Optional
 
 from ..browser import extract_body_with_playwright, extract_links_with_playwright
 from ..http import HttpError
@@ -10,9 +10,11 @@ from .base import Adapter
 class AlibabaAdapter(Adapter):
     company = "alibaba"
     list_url = "https://campus-talent.alibaba.com/campus/position"
+    batch_url = "https://campus-talent.alibaba.com/searchCondition/listBatch"
     search_url = "https://campus-talent.alibaba.com/position/search"
     detail_url = "https://campus-talent.alibaba.com/position/detail"
-    batch_id = 100000540002
+    fallback_batch_id = 100000760001
+    batch_id = None
 
     def list_jobs(self, limit: int) -> List[Job]:
         try:
@@ -53,10 +55,11 @@ class AlibabaAdapter(Adapter):
     def list_jobs_page(self, page: int, page_size: int) -> List[Job]:
         self.http.get_text(self.list_url)
         csrf = self.http.cookie_value("XSRF-TOKEN")
+        batch_id = self._current_batch_id(csrf)
         payload = self.http.post_json(
             self.search_url,
             {
-                "batchId": self.batch_id,
+                "batchId": batch_id,
                 "pageSize": page_size,
                 "pageIndex": page,
                 "channel": "campus_group_official_site",
@@ -67,6 +70,25 @@ class AlibabaAdapter(Adapter):
         )
         return self._jobs_from_payload(payload)
 
+    def _current_batch_id(self, csrf: Optional[str]) -> int:
+        if self.batch_id:
+            return int(self.batch_id)
+        try:
+            payload = self.http.post_json(
+                self.batch_url,
+                {"channel": "campus_group_official_site", "language": "zh"},
+                params={"_csrf": csrf},
+                headers={"Referer": self.list_url, "X-Requested-With": "XMLHttpRequest"},
+            )
+        except HttpError:
+            return self.fallback_batch_id
+
+        batch_id = _select_current_batch_id(payload)
+        if not batch_id:
+            return self.fallback_batch_id
+        self.batch_id = batch_id
+        return batch_id
+
     def _jobs_from_payload(self, payload: Any) -> List[Job]:
         jobs = []
         for item in _walk_dicts(payload):
@@ -74,7 +96,8 @@ class AlibabaAdapter(Adapter):
             title = first_present(item, ["name", "title", "positionName"])
             if not job_id or not title:
                 continue
-            url = f"https://campus-talent.alibaba.com/campus/position/{job_id}?batchId={self.batch_id}"
+            batch_id = first_present(item, ["batchId"], str(self.batch_id or self.fallback_batch_id))
+            url = f"https://campus-talent.alibaba.com/campus/position/{job_id}?batchId={batch_id}"
             jobs.append(
                 Job(
                     self.company,
@@ -126,4 +149,25 @@ def _first_dict_with_title(value: Any) -> Any:
     for item in _walk_dicts(value):
         if any(key in item for key in ("name", "title", "positionName")):
             return item
+    return None
+
+
+def _select_current_batch_id(payload: Any) -> Optional[int]:
+    content = payload.get("content") if isinstance(payload, dict) else None
+    if not isinstance(content, dict):
+        return None
+
+    for group_name in content.get("sequence") or ["graduate", "topTalentPlan", "internship"]:
+        batches = content.get(group_name)
+        if not isinstance(batches, list):
+            continue
+        for batch in batches:
+            if not isinstance(batch, dict):
+                continue
+            batch_id = batch.get("id")
+            if batch_id:
+                try:
+                    return int(batch_id)
+                except (TypeError, ValueError):
+                    continue
     return None

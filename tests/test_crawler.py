@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from jdclaw import crawler
+from jdclaw.adapters.alibaba import _select_current_batch_id
 from jdclaw.adapters.base import Adapter
 from jdclaw.models import Job
 
@@ -42,6 +43,29 @@ class IncrementalAdapter(Adapter):
         2: [
             Job("incremental", "new-1", "New 1", "https://example.com/new-1", {}),
             Job("incremental", "new-2", "New 2", "https://example.com/new-2", {}),
+        ],
+    }
+
+    def list_jobs(self, limit):
+        return self.pages[1][:limit]
+
+    def list_jobs_page(self, page, page_size):
+        return self.pages.get(page, [])[:page_size]
+
+    def fetch_job_html(self, job):
+        return f"<h1>{job.title}</h1>"
+
+
+class UndatedIncrementalSinceAdapter(Adapter):
+    company = "undated"
+    reliable_posted_at = False
+
+    pages = {
+        1: [
+            Job("undated", "new-1", "New 1", "https://example.com/new-1", {}),
+        ],
+        2: [
+            Job("undated", "new-2", "New 2", "https://example.com/new-2", {}),
         ],
     }
 
@@ -112,3 +136,31 @@ def test_crawl_incremental_stops_at_limit(monkeypatch, tmp_path):
     assert [result.job_id for result in results] == ["existing"]
     assert (Path(tmp_path) / "incremental" / "existing-existing" / "content.html").exists()
     assert not (Path(tmp_path) / "incremental" / "new-1-new-1" / "content.html").exists()
+
+
+def test_crawl_new_since_saves_undated_jobs_for_unreliable_date_adapter(monkeypatch, tmp_path):
+    monkeypatch.setitem(crawler.ADAPTERS, "undated", UndatedIncrementalSinceAdapter)
+
+    results = crawler.crawl_new_since(
+        "undated",
+        "2026-05-01",
+        str(tmp_path),
+        page_size=20,
+        max_pages=5,
+    )
+
+    assert [result.job_id for result in results] == ["new-1", "new-2"]
+    assert (Path(tmp_path) / "undated" / "new-1-new-1" / "content.html").exists()
+    assert (Path(tmp_path) / "undated" / "new-2-new-2" / "content.html").exists()
+
+
+def test_select_current_alibaba_batch_prefers_first_sequence_batch():
+    payload = {
+        "content": {
+            "graduate": [{"id": 100000760001, "name": "阿里巴巴2027届应届生"}],
+            "internship": [{"id": 100000560002, "name": "阿里巴巴日常实习生"}],
+            "sequence": ["graduate", "internship"],
+        }
+    }
+
+    assert _select_current_batch_id(payload) == 100000760001

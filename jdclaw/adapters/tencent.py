@@ -13,6 +13,7 @@ from .base import Adapter
 
 class TencentAdapter(Adapter):
     company = "tencent"
+    reliable_posted_at = False
     list_url = "https://join.qq.com/post.html?pid=1"
     search_url = "https://join.qq.com/api/v1/position/searchPosition"
     detail_url = "https://join.qq.com/api/v1/jobDetails/getJobDetailsByPostId"

@@ -80,6 +80,7 @@ def crawl_new_since(
     store = HtmlStore(output_dir)
     state = CrawlState(state_path or str(Path(output_dir) / ".jdclaw_state.json"))
     results: List[CrawlResult] = []
+    require_posted_at = getattr(adapter, "reliable_posted_at", True)
 
     for page in range(1, max_pages + 1):
         try:
@@ -104,11 +105,15 @@ def crawl_new_since(
                 continue
             job_dt = iso_to_datetime(job.posted_at)
             if job_dt is None:
-                continue
-            page_had_dated_jobs = True
+                if require_posted_at:
+                    continue
+                page_had_new_jobs = True
+            else:
+                page_had_dated_jobs = True
             if job_dt is not None and job_dt < since_dt:
                 continue
-            page_had_new_jobs = True
+            if job_dt is not None:
+                page_had_new_jobs = True
             if store.exists(job):
                 state.mark_seen(job.company, job.job_id)
                 continue
@@ -120,7 +125,7 @@ def crawl_new_since(
                 state.mark_seen(job.company, job.job_id)
 
         state.save()
-        if not page_had_dated_jobs:
+        if require_posted_at and not page_had_dated_jobs:
             break
         if not page_had_new_jobs:
             break

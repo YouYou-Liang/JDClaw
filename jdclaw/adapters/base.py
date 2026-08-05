@@ -7,6 +7,7 @@ from ..models import Job
 
 class Adapter(ABC):
     company: str
+    reliable_posted_at = True
 
     def __init__(self, http: HttpClient) -> None:
         self.http = http

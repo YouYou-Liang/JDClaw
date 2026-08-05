@@ -43,8 +43,8 @@ parsed_results = parse_output("output")
 ```
 
 Incremental crawls keep their de-duplication state in `output/.jdclaw_state.json`.
-Tencent detail pages are rendered per JD so the crawler can use dates from the JD page when the page exposes them.
-For Tencent daily updates, use `--incremental` instead of `--since`: Tencent does not expose reliable post dates, so the crawler scans the current listing pages and saves only job IDs not already present in `output` or the state file.
+Alibaba campus crawls automatically use the currently published recruitment batch from the official batch endpoint.
+Tencent does not expose reliable post dates, so `--since` uses the same output/state de-duplication behavior as `--incremental` for Tencent while date-aware companies still filter by publish date.
 
 ## Parse Saved JDs
 
