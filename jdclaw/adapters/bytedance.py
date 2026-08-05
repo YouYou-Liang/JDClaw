@@ -1,3 +1,5 @@
+import os
+import time
 from typing import Any, Dict, List
 
 from ..browser import extract_body_with_playwright, extract_links_with_playwright
@@ -11,6 +13,13 @@ class BytedanceAdapter(Adapter):
     company = "bytedance"
     list_url = "https://jobs.bytedance.com/campus/position"
     api_url = "https://jobs.bytedance.com/api/v1/search/job/posts"
+    default_project_ids = ["7649336829398468869"]
+    request_headers = {
+        "Referer": list_url,
+        "Portal-Channel": "campus",
+        "Portal-Platform": "pc",
+        "website-path": "campus",
+    }
 
     def list_jobs(self, limit: int) -> List[Job]:
         try:
@@ -42,6 +51,7 @@ class BytedanceAdapter(Adapter):
         return rendered
 
     def _list_jobs_from_api(self, limit: int, offset: int) -> List[Job]:
+        subject_ids = _campus_project_ids()
         request_payload = {
             "keyword": "",
             "limit": limit,
@@ -49,32 +59,45 @@ class BytedanceAdapter(Adapter):
             "job_category_id_list": [],
             "tag_id_list": [],
             "location_code_list": [],
-            "subject_id_list": [],
+            "subject_id_list": subject_ids,
             "recruitment_id_list": [],
             "portal_type": 3,
             "job_function_id_list": [],
             "storefront_id_list": [],
             "portal_entrance": 1,
         }
-        payload = self.http.post_json(
-            self.api_url,
-            request_payload,
-            headers={"Referer": self.list_url},
-            params={
-                "keyword": "",
-                "limit": limit,
-                "offset": offset,
-                "job_category_id_list": "",
-                "tag_id_list": "",
-                "location_code_list": "",
-                "subject_id_list": "",
-                "recruitment_id_list": "",
-                "portal_type": 3,
-                "job_function_id_list": "",
-                "storefront_id_list": "",
-                "portal_entrance": 1,
-            },
-        )
+        params = {
+            "keyword": "",
+            "limit": limit,
+            "offset": offset,
+            "job_category_id_list": "",
+            "tag_id_list": "",
+            "location_code_list": "",
+            "subject_id_list": ",".join(subject_ids),
+            "recruitment_id_list": "",
+            "portal_type": 3,
+            "job_function_id_list": "",
+            "storefront_id_list": "",
+            "portal_entrance": 1,
+        }
+        payload = None
+        last_exc = None
+        for attempt in range(3):
+            try:
+                payload = self.http.post_json(
+                    self.api_url,
+                    request_payload,
+                    headers=self.request_headers,
+                    params=params,
+                )
+                break
+            except (HttpError, OSError) as exc:
+                last_exc = exc
+                if attempt == 2:
+                    raise
+                time.sleep(0.5 * (attempt + 1))
+        if payload is None:
+            raise RuntimeError(f"Unable to fetch Bytedance jobs: {last_exc}")
         rows = payload.get("data", {}).get("job_post_list", [])
         jobs = []
         for item in rows:
@@ -108,5 +131,13 @@ class BytedanceAdapter(Adapter):
             first_present(raw, ["recruit_type", "type"]),
         ]
         return "\n".join(field for field in fields if field)
+
     def list_jobs_page(self, page: int, page_size: int) -> List[Job]:
         return self._list_jobs_from_api(page_size, (page - 1) * page_size)
+
+
+def _campus_project_ids() -> List[str]:
+    raw = os.environ.get("BYTEDANCE_CAMPUS_PROJECT_IDS", "")
+    if not raw.strip():
+        return BytedanceAdapter.default_project_ids.copy()
+    return [value.strip() for value in raw.split(",") if value.strip()]

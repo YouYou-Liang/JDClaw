@@ -3,6 +3,7 @@ from pathlib import Path
 from jdclaw import crawler
 from jdclaw.adapters.alibaba import _select_current_batch_id
 from jdclaw.adapters.base import Adapter
+from jdclaw.adapters.bytedance import BytedanceAdapter, _campus_project_ids
 from jdclaw.models import Job
 
 
@@ -164,3 +165,35 @@ def test_select_current_alibaba_batch_prefers_first_sequence_batch():
     }
 
     assert _select_current_batch_id(payload) == 100000760001
+
+
+def test_bytedance_uses_campus_headers_and_optional_project_ids(monkeypatch):
+    class RecordingHttp:
+        def __init__(self):
+            self.payload = None
+            self.headers = None
+            self.params = None
+
+        def post_json(self, _url, payload, headers=None, params=None):
+            self.payload = payload
+            self.headers = headers
+            self.params = params
+            return {"data": {"job_post_list": []}}
+
+    monkeypatch.setenv("BYTEDANCE_CAMPUS_PROJECT_IDS", "7649336829398468869, 7624064258157889845")
+    http = RecordingHttp()
+
+    BytedanceAdapter(http).list_jobs_page(1, 10)
+
+    assert _campus_project_ids() == ["7649336829398468869", "7624064258157889845"]
+    assert http.payload["subject_id_list"] == ["7649336829398468869", "7624064258157889845"]
+    assert http.params["subject_id_list"] == "7649336829398468869,7624064258157889845"
+    assert http.headers["Portal-Channel"] == "campus"
+    assert http.headers["Portal-Platform"] == "pc"
+    assert http.headers["website-path"] == "campus"
+
+
+def test_bytedance_defaults_to_current_campus_project(monkeypatch):
+    monkeypatch.delenv("BYTEDANCE_CAMPUS_PROJECT_IDS", raising=False)
+
+    assert _campus_project_ids() == ["7649336829398468869"]
