@@ -52,11 +52,12 @@ class BytedanceAdapter(Adapter):
 
     def _list_jobs_from_api(self, limit: int, offset: int) -> List[Job]:
         subject_ids = _campus_project_ids()
+        category_ids = _campus_category_ids()
         request_payload = {
             "keyword": "",
             "limit": limit,
             "offset": offset,
-            "job_category_id_list": [],
+            "job_category_id_list": category_ids,
             "tag_id_list": [],
             "location_code_list": [],
             "subject_id_list": subject_ids,
@@ -70,7 +71,7 @@ class BytedanceAdapter(Adapter):
             "keyword": "",
             "limit": limit,
             "offset": offset,
-            "job_category_id_list": "",
+            "job_category_id_list": ",".join(category_ids),
             "tag_id_list": "",
             "location_code_list": "",
             "subject_id_list": ",".join(subject_ids),
@@ -140,4 +141,9 @@ def _campus_project_ids() -> List[str]:
     raw = os.environ.get("BYTEDANCE_CAMPUS_PROJECT_IDS", "")
     if not raw.strip():
         return BytedanceAdapter.default_project_ids.copy()
+    return [value.strip() for value in raw.split(",") if value.strip()]
+
+
+def _campus_category_ids() -> List[str]:
+    raw = os.environ.get("BYTEDANCE_CAMPUS_CATEGORY_IDS", "")
     return [value.strip() for value in raw.split(",") if value.strip()]
